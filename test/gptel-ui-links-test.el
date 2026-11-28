@@ -130,10 +130,9 @@
     (goto-char (point-min))
     (let ((overlay (make-overlay (point-min) (point-max))) opened)
       (overlay-put overlay 'gptel-ui-table t)
-      (overlay-put overlay 'display
-                   (concat (gptel-ui-links-string "source" "src/main.el:8")
-                           " | "
-                           (gptel-ui-links-string "same source" "src/main.el:8")))
+      (overlay-put overlay 'gptel-ui-table-lines
+                   (list (gptel-ui-links-string "source" "src/main.el:8")
+                         (gptel-ui-links-string "same source" "src/main.el:8")))
       (cl-letf (((symbol-function 'gptel-ui-links--visit)
                  (lambda (target) (setq opened target)))
                 ((symbol-function 'completing-read)
@@ -147,10 +146,9 @@
     (goto-char (point-min))
     (let ((overlay (make-overlay (point-min) (point-max))) opened candidates)
       (overlay-put overlay 'gptel-ui-table t)
-      (overlay-put overlay 'display
-                   (concat (gptel-ui-links-string "Source" "src/main.el:8")
-                           " | "
-                           (gptel-ui-links-string "Documentation" "https://example.com")))
+      (overlay-put overlay 'gptel-ui-table-lines
+                   (list (gptel-ui-links-string "Source" "src/main.el:8")
+                         (gptel-ui-links-string "Documentation" "https://example.com")))
       (cl-letf (((symbol-function 'gptel-ui-links--visit)
                  (lambda (target) (setq opened target)))
                 ((symbol-function 'completing-read)
@@ -169,8 +167,8 @@
     (goto-char (point-min))
     (let ((overlay (make-overlay (point-min) (point-max))))
       (overlay-put overlay 'gptel-ui-table t)
-      (overlay-put overlay 'display
-                   (concat " | " (gptel-ui-links-string "source" "source.el")))
+      (overlay-put overlay 'gptel-ui-table-lines
+                   (list (concat " | " (gptel-ui-links-string "source" "source.el"))))
       (cl-letf (((symbol-function 'event-start) (lambda (_) 'position))
                 ((symbol-function 'posn-string) (lambda (_) (cons " | " 1)))
                 ((symbol-function 'mouse-set-point) #'ignore)
@@ -184,7 +182,7 @@
     (goto-char (point-min))
     (let ((overlay (make-overlay (point-min) (point-max))))
       (overlay-put overlay 'gptel-ui-table t)
-      (overlay-put overlay 'display "ordinary text")
+      (overlay-put overlay 'gptel-ui-table-lines '("ordinary text"))
       (should-error (gptel-ui-links-open) :type 'user-error))))
 
 (ert-deftest gptel-ui-links-overlap-index-obeys-half-open-boundaries ()

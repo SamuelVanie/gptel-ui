@@ -100,18 +100,13 @@ This is a display-column limit, measured using the fixed-pitch table font."
 
 (defun gptel-ui-tables--width ()
   "Return the width available for a table in this buffer."
-  (max 12
-       (or gptel-ui-table-width
-           (let ((windows (get-buffer-window-list (current-buffer) nil t)))
-             (- (if windows
-                    (apply #'min
-                           (mapcar (lambda (window)
-                                     (/ (window-body-width window t)
-                                        (max 1 (window-font-width
-                                                window 'gptel-ui-table))))
-                                   windows))
-                  (window-body-width))
-                4)))))
+  (let ((windows (get-buffer-window-list (current-buffer) nil t)))
+    (if windows
+        (let ((columns (cl-loop for window in windows minimize
+                                (/ (window-body-width window t)
+                                   (max 1 (window-font-width window 'gptel-ui-table))))))
+          (max 1 (min (- columns 4) (or gptel-ui-table-width columns))))
+      (max 1 (or gptel-ui-table-width (- (window-body-width) 4))))))
 
 (defun gptel-ui-tables--cell (text)
   "Return display TEXT with unobtrusive inline markup."
@@ -155,7 +150,7 @@ This is a display-column limit, measured using the fixed-pitch table font."
   "Make a table rule for WIDTHS with LEFT, MIDDLE and RIGHT characters."
   (gptel-ui-tables--face
    (concat left (mapconcat (lambda (width) (make-string (+ width 2) ?─))
-                          widths middle) right "\n")
+                          widths middle) right)
    'gptel-ui-table-border))
 
 (defun gptel-ui-tables--row (cells widths alignments face)
@@ -172,7 +167,7 @@ This is a display-column limit, measured using the fixed-pitch table font."
                                 (nth column alignments) face)
                                (gptel-ui-tables--face " " face)))
              border)
-            border "\n")))
+            border)))
 
 (defun gptel-ui-tables--wrap (text width)
   "Wrap TEXT to display WIDTH, breaking long words without losing content."
@@ -189,48 +184,96 @@ This is a display-column limit, measured using the fixed-pitch table font."
         (setq text (string-trim-left (substring text cut)))))
     (nreverse (cons text lines))))
 
-(defun gptel-ui-tables--cards (headers rows width)
-  "Render HEADERS and ROWS as labeled records fitting WIDTH."
-  (let ((column-count (apply #'max (length headers) (mapcar #'length rows)))
-        (number 0) parts)
-    (dolist (row rows)
-      (cl-incf number)
-      (push (gptel-ui-tables--face
-             (concat (format "─ %02d " number) (make-string (max 0 (- width 5)) ?─) "\n")
-             'gptel-ui-table-border) parts)
-      (dotimes (column column-count)
-        (let ((label (or (nth column headers) (format "Column %d" (1+ column))))
-              (value (or (nth column row) "—")))
-          (dolist (line (gptel-ui-tables--wrap label (- width 2)))
-            (push (gptel-ui-tables--face
-                   (concat "  " line "\n") 'gptel-ui-table-header) parts))
-          (dolist (line (gptel-ui-tables--wrap value (- width 4)))
-            (push (gptel-ui-tables--face
-                   (concat "    " line "\n") 'gptel-ui-table) parts)))))
-    (apply #'concat (nreverse parts))))
+(defun gptel-ui-tables--card (headers row count width number)
+  "Render ROW as record NUMBER with COUNT labeled fields from HEADERS at WIDTH."
+  (let* ((title (format "─ %02d " number))
+         (lines (list (gptel-ui-tables--face
+                       (concat title (make-string (max 0 (- width (length title))) ?─))
+                       'gptel-ui-table-border))))
+    (dotimes (column count)
+      (let ((label (or (nth column headers) (format "Column %d" (1+ column))))
+            (value (or (nth column row) "—")))
+        (dolist (line (gptel-ui-tables--wrap label (- width 2)))
+          (push (gptel-ui-tables--face (concat "  " line) 'gptel-ui-table-header) lines))
+        (dolist (line (gptel-ui-tables--wrap value (- width 4)))
+          (push (gptel-ui-tables--face (concat "    " line) 'gptel-ui-table) lines))))
+    (nreverse lines)))
 
-(defun gptel-ui-tables--display (headers rows alignments width)
-  "Render HEADERS and ROWS with ALIGNMENTS within WIDTH."
-  (setq headers (mapcar #'gptel-ui-tables--cell headers)
-        rows (mapcar (lambda (row) (mapcar #'gptel-ui-tables--cell row)) rows))
-  (let* ((count (apply #'max (length headers) (mapcar #'length rows)))
+(defun gptel-ui-tables--layout (rows alignments width end)
+  "Lay out ROWS with ALIGNMENTS within WIDTH, ending at END.
+Each row starts with its source position, followed by its formatted cells.
+Return groups of display lines, each preceded by its source position."
+  (let* ((headers (cdar rows))
+         (count (cl-loop for row in rows maximize (length (cdr row))))
          (widths (cl-loop for column below count
-                          collect (apply #'max 1
-                                         (mapcar (lambda (row)
-                                                   (string-width (or (nth column row) "")))
-                                                 (cons headers rows)))))
-         (natural (+ 1 (* 3 count) (apply #'+ widths))))
-    (if (> natural width)
-        (gptel-ui-tables--cards headers (or rows (list headers)) width)
-      (concat
-       (gptel-ui-tables--rule widths "╭" "┬" "╮")
-       (gptel-ui-tables--row headers widths nil 'gptel-ui-table-header)
-       (gptel-ui-tables--rule widths "├" "┼" "┤")
-       (mapconcat (lambda (row)
-                    (gptel-ui-tables--row row widths alignments
-                                                 'gptel-ui-table))
-                  rows "")
-       (gptel-ui-tables--rule widths "╰" "┴" "╯")))))
+                          collect (max 1 (cl-loop for (_ . cells) in rows maximize
+                                                  (string-width (or (nth column cells) ""))))))
+         (grid (<= (+ 1 (* 3 count) (apply #'+ widths)) width))
+         groups)
+    (cond
+     (grid
+      (push (list (caar rows)
+                  (gptel-ui-tables--rule widths "╭" "┬" "╮")
+                  (gptel-ui-tables--row headers widths nil 'gptel-ui-table-header)
+                  (gptel-ui-tables--rule widths "├" "┼" "┤")) groups)
+      (dolist (row (cdr rows))
+        (push (list (car row)
+                    (gptel-ui-tables--row (cdr row) widths alignments 'gptel-ui-table))
+              groups))
+      (nconc (car groups) (list (gptel-ui-tables--rule widths "╰" "┴" "╯"))))
+     ((>= width 12)
+      (cl-loop for (pos . cells) in (or (cdr rows) rows) for number from 1 do
+               (push (cons (if (= number 1) (caar rows) pos)
+                           (gptel-ui-tables--card headers cells count width number))
+                     groups))))
+    (setq groups (nreverse groups))
+    (if (or (null groups)
+            (cl-loop for (group next) on groups
+                     thereis (> (length (cdr group)) (- (or (car next) end) (car group)))))
+        ;; A tiny pane has no room for card indentation, and sparse rows
+        ;; can have more label lines than source characters.  In either
+        ;; case show the headings once and wrap only the actual cells.
+        (cl-loop for row in rows
+                 for face = (if (eq row (car rows)) 'gptel-ui-table-header 'gptel-ui-table)
+                 for text = (string-join (cdr row) (if (< width 6) "│" " │ "))
+                 collect (cons (car row)
+                               (gptel-ui-tables--wrap (gptel-ui-tables--face text face) width)))
+      groups)))
+
+(defun gptel-ui-tables--overlays (beg end groups)
+  "Display GROUPS between BEG and END with one scroll stop per visible line."
+  (let ((table (make-overlay beg end)) lines overlays)
+    (overlay-put table 'gptel-ui-table t)
+    (overlay-put table 'gptel-ui-tables t)
+    (overlay-put table 'priority 30)
+    ;; Don't inherit Org Modern's inverse video from a source pipe.
+    (overlay-put table 'face '(:inherit default :inverse-video nil :underline nil
+                               :overline nil :strike-through nil :box nil :extend nil))
+    (overlay-put table 'help-echo "Table · C-c C-v to view or edit the original source")
+    ;; A multi-line display string is atomic to Emacs motion.  Divide each
+    ;; source row among its display lines so even the middle of a wrapped
+    ;; cell can become window-start.  Keep the newline on the preceding line.
+    (cl-loop for (group next) on groups
+             for pos = (car group)
+             for limit = (or (car next) end) do
+             (cl-loop for line in (cdr group) for remaining downfrom (length (cdr group))
+                      for stop = (+ pos (/ (- limit pos) remaining))
+                      for ov = (make-overlay pos stop)
+                      for display = (if (and (= stop end) (not (eq (char-before end) ?\n)))
+                                        line
+                                      (concat line "\n")) do
+                      (overlay-put ov 'gptel-ui-tables t)
+                      (overlay-put ov 'priority 30)
+                      (overlay-put ov 'display display)
+                      (push display lines)
+                      (push ov overlays)
+                      (setq pos stop)))
+    (overlay-put table 'gptel-ui-table-lines (nreverse lines))
+    (when (cl-some (lambda (line)
+                     (text-property-not-all 0 (length line) 'gptel-ui-link nil line))
+                   (overlay-get table 'gptel-ui-table-lines))
+      (overlay-put table 'keymap gptel-ui-tables-link-map))
+    (cons table (nreverse overlays))))
 
 (defun gptel-ui-tables-render (start end &optional skip-p)
   "Return overlays rendering pipe tables between START and END.
@@ -245,41 +288,25 @@ owns these overlays; source text and its text properties remain untouched."
           (let ((beg (line-beginning-position)) lines finish)
             (goto-char beg)
             (while (and (< (point) end) (looking-at "[ \t]*|"))
-              (push (buffer-substring-no-properties
-                     (line-beginning-position) (min end (line-end-position))) lines)
+              (push (cons (point) (buffer-substring-no-properties
+                                   (point) (min end (line-end-position)))) lines)
               (forward-line 1))
             (setq finish (min end (point)) lines (nreverse lines))
-            (let* ((leading-rule (gptel-ui-tables--separator (car lines)))
+            (let* ((leading-rule (gptel-ui-tables--separator (cdar lines)))
                    (data (if leading-rule (cdr lines) lines))
                    (alignment (and (cdr data)
-                                   (gptel-ui-tables--separator (cadr data)))))
+                                   (gptel-ui-tables--separator (cdadr data)))))
               (when (and alignment (not (and skip-p (funcall skip-p beg finish))))
-                (let* ((headers (gptel-ui-tables--cells (car data)))
-                       (rows (cl-loop for line in (cddr data)
-                                      unless (gptel-ui-tables--separator line)
-                                      collect (gptel-ui-tables--cells line)))
-                       (display (gptel-ui-tables--display headers rows alignment width))
-                       (overlay (make-overlay beg finish nil nil t)))
-                  ;; Avoid adding a line when the source has no final newline.
-                  (when (and (> finish beg) (not (eq (char-before finish) ?\n)))
-                    (setq display (string-remove-suffix "\n" display)))
-                  (overlay-put overlay 'gptel-ui-table t)
-                  (overlay-put overlay 'gptel-ui-tables t)
-                  (overlay-put overlay 'priority 30)
-                  ;; Org Modern inverts the source's first pipe character.
-                  ;; Replacement strings inherit that character unless reset.
-                  (overlay-put overlay 'face
-                               '(:inherit default :inverse-video nil :underline nil
-                                 :overline nil :strike-through nil :box nil :extend nil))
-                  (overlay-put overlay 'display display)
-                  (when (text-property-not-all 0 (length display) 'gptel-ui-link nil display)
-                    (overlay-put overlay 'keymap gptel-ui-tables-link-map))
-                  (overlay-put overlay 'line-prefix nil)
-                  (overlay-put overlay 'wrap-prefix nil)
-                  (overlay-put overlay 'help-echo
-                               "Table · C-c C-v to view or edit the original source")
-                  (push overlay overlays))))))
-        (nreverse overlays)))))
+                (let* ((entries (cons (cons beg (cdar data))
+                                      (cl-remove-if (lambda (row)
+                                                      (gptel-ui-tables--separator (cdr row)))
+                                                    (cddr data))))
+                       (rows (cl-loop for (pos . line) in entries
+                                      collect (cons pos (mapcar #'gptel-ui-tables--cell
+                                                                (gptel-ui-tables--cells line)))))
+                       (groups (gptel-ui-tables--layout rows alignment width finish)))
+                  (push (gptel-ui-tables--overlays beg finish groups) overlays))))))
+        (apply #'append (nreverse overlays))))))
 
 (provide 'gptel-ui-tables)
 ;;; gptel-ui-tables.el ends here

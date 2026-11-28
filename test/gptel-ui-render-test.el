@@ -213,13 +213,16 @@
                               gptel-ui--overlays))
             (wide (overlay-get
                    (cl-find-if (lambda (ov) (overlay-get ov 'gptel-ui-table))
-                               gptel-ui--overlays) 'display)))
+                               gptel-ui--overlays) 'gptel-ui-table-lines)))
+        (should (string-prefix-p "╭" (car wide)))
         (setq gptel-ui-table-width 20)
         (gptel-ui-refresh)
         (should (overlay-buffer link))
-        (should-not (equal wide (overlay-get
-                                (cl-find-if (lambda (ov) (overlay-get ov 'gptel-ui-table))
-                                            gptel-ui--overlays) 'display)))
+        (let ((table (cl-find-if (lambda (ov) (overlay-get ov 'gptel-ui-table))
+                                 gptel-ui--overlays)))
+          (should (string-prefix-p "─ 01" (car (overlay-get table 'gptel-ui-table-lines))))
+          (should (equal gptel-ui--excluded
+                         (list (cons (overlay-start table) (overlay-end table))))))
         (gptel-ui-render-test--matches-full)))))
 
 (ert-deftest gptel-ui-render-approval-preserves-controls-over-table-links ()

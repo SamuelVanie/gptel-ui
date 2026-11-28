@@ -30,9 +30,10 @@ the view in a single buffer, or
 
 Atelier adds speaker labels, a comfortable reading width, section headings,
 code panels, clickable file references, and expandable discussion report
-metadata. Pipe tables use aligned fixed-pitch columns and become labeled
-rows when the pane is too narrow. Styling follows the current theme's text
-and accent faces, with separate light and dark code panels.
+metadata. Pipe tables use aligned fixed-pitch columns and wrap into labeled
+rows in narrow panes. You can scroll line by line or page through a long cell
+with the usual Emacs commands. Styling follows the current theme's text and
+accent faces, with separate light and dark code panels.
 
 Each assistant turn has one speaker label across its tool calls and final
 answer. Tool results use compact activity headers with expandable INPUT and

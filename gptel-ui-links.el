@@ -108,25 +108,23 @@ Only HTTP(S) URLs and local file references are supported."
 (defun gptel-ui-links--table-target ()
   "Select a destination from the rendered table at point, if any."
   (let (choices seen)
-    (dolist (overlay (overlays-at (point)))
-      (when (overlay-get overlay 'gptel-ui-table)
-        (let ((display (overlay-get overlay 'display)) (position 0))
-          (when (stringp display)
-            (while (< position (length display))
-              (let* ((target (get-text-property position 'gptel-ui-link display))
-                     (next (next-single-property-change
-                            position 'gptel-ui-link display (length display))))
-                (when (and target (not (member target seen)))
-                  (let ((label (string-trim
-                                (replace-regexp-in-string
-                                 "[[:space:]\n]+" " "
-                                 (substring-no-properties display position next)))))
-                    (push target seen)
-                    (push (cons (format "%s  —  %s" label
-                                        (gptel-ui-links--target-text target))
-                                target)
-                          choices)))
-                (setq position next)))))))
+    (dolist (line (get-char-property (point) 'gptel-ui-table-lines))
+      (let ((position 0))
+        (while (< position (length line))
+          (let* ((target (get-text-property position 'gptel-ui-link line))
+                 (next (next-single-property-change
+                        position 'gptel-ui-link line (length line))))
+            (when (and target (not (member target seen)))
+              (let ((label (string-trim
+                            (replace-regexp-in-string
+                             "[[:space:]\n]+" " "
+                             (substring-no-properties line position next)))))
+                (push target seen)
+                (push (cons (format "%s  —  %s" label
+                                    (gptel-ui-links--target-text target))
+                            target)
+                      choices)))
+            (setq position next)))))
     (setq choices (nreverse choices))
     (cond ((null choices) nil)
           ((null (cdr choices)) (cdar choices))

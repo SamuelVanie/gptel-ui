@@ -775,7 +775,8 @@ Interactively, also recheck unchanged links for local file availability."
           (let ((tables (gptel-ui-tables-render
                          (point-min) (point-max) #'gptel-ui--skip-p)))
             (dolist (ov tables)
-              (push (cons (overlay-start ov) (overlay-end ov)) gptel-ui--excluded))
+              (when (overlay-get ov 'gptel-ui-table)
+                (push (cons (overlay-start ov) (overlay-end ov)) gptel-ui--excluded)))
             (setq gptel-ui--overlays (nconc tables gptel-ui--overlays)))
           (gptel-ui--links (called-interactively-p 'interactive))
           (gptel-ui--tool-response-spacing)
