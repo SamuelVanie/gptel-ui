@@ -275,15 +275,16 @@ Return groups of display lines, each preceded by its source position."
       (overlay-put table 'keymap gptel-ui-tables-link-map))
     (cons table (nreverse overlays))))
 
-(defun gptel-ui-tables-render (start end &optional skip-p)
+(defun gptel-ui-tables-render (start end &optional skip-p width)
   "Return overlays rendering pipe tables between START and END.
 SKIP-P, when non-nil, receives a table's start and end and excludes it on a
-non-nil return.  At least a header and a separator are required.  The caller
+non-nil return.  WIDTH defaults to the available display columns.
+At least a header and a separator are required.  The caller
 owns these overlays; source text and its text properties remain untouched."
   (save-excursion
     (save-match-data
       (goto-char start)
-      (let ((width (gptel-ui-tables--width)) overlays)
+      (let ((width (or width (gptel-ui-tables--width))) overlays)
         (while (re-search-forward "^[ \t]*|" end t)
           (let ((beg (line-beginning-position)) lines finish)
             (goto-char beg)

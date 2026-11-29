@@ -35,6 +35,10 @@
     map)
   "Keymap on chat links.")
 
+(defun gptel-ui-links--drive-path-p (path)
+  "Whether PATH starts with a Windows drive letter and a single separator."
+  (string-match-p "\\`[A-Za-z]:[/\\\\]\\(?:[^/\\\\]\\|\\'\\)" path))
+
 (defun gptel-ui-links--destination (target)
   "Parse TARGET into a web or local file destination, or nil.
 Only HTTP(S) URLs and local file references are supported."
@@ -55,19 +59,31 @@ Only HTTP(S) URLs and local file references are supported."
         (cond ((string-prefix-p "///" path) (setq path (substring path 2)))
               ((string-prefix-p "//localhost/" path)
                (setq path (substring path 11)))
-              ((string-prefix-p "//" path) (setq path ""))))
+              ((string-prefix-p "//" path) (setq path "")))
+        ;; A local file URI can spell the drive root as file:///C:/.
+        (when (and (string-prefix-p "/" path)
+                   (gptel-ui-links--drive-path-p (substring path 1)))
+          (setq path (substring path 1))))
       (setq path (decode-coding-string (url-unhex-string path) 'utf-8))
-      (unless (or (string-empty-p path)
-                  (string-prefix-p "#" path)
-                  (string-match-p "[\n\r\0]" path)
-                  (string-match-p "\\`[[:alpha:]][[:alnum:]+.-]*:" path)
-                  (file-remote-p path))
-        (list :type 'file :path path :line line :column column))))))
+      (let ((drive (gptel-ui-links--drive-path-p path)))
+        (unless (or (string-empty-p path)
+                    (string-prefix-p "#" path)
+                    (string-match-p "\\`[/\\\\][/\\\\]" path)
+                    (string-match-p "[\n\r\0]" path)
+                    (and (not drive)
+                         (string-match-p "\\`[[:alpha:]][[:alnum:]+.-]*:" path))
+                    (file-remote-p path))
+          (list :type 'file :path (if drive (subst-char-in-string ?\\ ?/ path) path)
+                :line line :column column)))))))
 
 (defun gptel-ui-links--resolve (path)
   "Resolve local PATH against the current chat or its project root."
-  (let ((expanded (expand-file-name path default-directory)))
-    (unless (file-remote-p expanded)
+  ;; A restored Windows transcript may be read on another system.  Never
+  ;; reinterpret its drive as a project-relative directory named "C:".
+  (let ((expanded (unless (and (gptel-ui-links--drive-path-p path)
+                               (not (file-name-absolute-p path)))
+                    (expand-file-name path default-directory))))
+    (when (and expanded (not (file-remote-p expanded)))
       (cond
        ((file-exists-p expanded) expanded)
        ((or (file-name-absolute-p path) (string-prefix-p "~" path)) expanded)
@@ -212,9 +228,13 @@ RANGES is a vector of half-open (START . END) intervals."
     ('web (not (string-search "\\" target)))
     ('file
      (let ((path (plist-get destination :path)))
-       (and (not (string-match-p "[\\\\\n]" target))
+       (and (not (string-search "\n" target))
+            (or (not (string-search "\\" target))
+                (and (gptel-ui-links--drive-path-p path)
+                     (not (string-match-p "\\\\[][]" target))))
             (not (string-search "::" path))
             (or (string-prefix-p "file:" target)
+                (gptel-ui-links--drive-path-p path)
                 (file-name-absolute-p target)
                 (string-match-p "\\`\\.\\.?/" target)
                 ;; A numeric location on an existing workspace file is a chat
@@ -375,7 +395,7 @@ The caller owns the returned overlays."
         (next-pass)
         (goto-char start)
         (while (re-search-forward
-                "\\(?:^\\|[[:space:](]\\)\\(\\(?:/\\|~/\\)[^[:space:]<>\"'`]+\\)" end t)
+                "\\(?:^\\|[[:space:](]\\)\\(\\(?:/\\|~/\\|[A-Za-z]:[/\\\\]\\)[^[:space:]<>\"'`]+\\)" end t)
           (let* ((begin (match-beginning 1))
                  (target (gptel-ui-links--trim-bare
                           (match-string-no-properties 1))))

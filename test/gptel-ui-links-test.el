@@ -41,9 +41,74 @@
 
 (ert-deftest gptel-ui-links-rejects-special-protocols ()
   (dolist (target '("javascript:alert(1)" "elisp:(message hello)" "shell:ls"
+                    "x://another-host/source.el:5" "x:relative.el"
+                    "//another-host/share/source.el" "\\\\another-host\\share\\source.el"
+                    "/\\another-host/share/source.el" "file:%5C%2Fanother-host/share"
                     "file://another-host/tmp/source.el" "/ssh:host:/tmp/source.el"
                     "file:%2Fssh:host:%2Ftmp%2Fsource.el" "#heading"))
     (should-not (gptel-ui-links--destination target))))
+
+(ert-deftest gptel-ui-links-drive-letter-locations ()
+  (should (equal (gptel-ui-links--destination "C:/project/source.el")
+                 '(:type file :path "C:/project/source.el" :line nil :column nil)))
+  (dolist (target '("d:/a folder/source.el:12:3" "d:\\a folder\\source.el::12:3"
+                    "file:d:/a%20folder/source.el#L12:3"
+                    "file:///d:/a%20folder/source.el:12:3"))
+    (should (equal (gptel-ui-links--destination target)
+                   '(:type file :path "d:/a folder/source.el" :line 12 :column 3))))
+  (unless (file-name-absolute-p "C:/project/source.el")
+    (should-not (gptel-ui-links--resolve "C:/project/source.el"))))
+
+(ert-deftest gptel-ui-links-open-rendered-drive-paths ()
+  (require 'org)
+  (require 'gptel-ui)
+  (let* ((file (make-temp-file "gptel-drive-link-" nil ".el" "one\nsecond\n"))
+         (native (gptel-ui-links--drive-path-p file))
+         (path (if native file "C:/project/source.el"))
+         (target (concat path ":2:3"))
+         (absolute-p (symbol-function 'file-name-absolute-p))
+         (expand (symbol-function 'expand-file-name)))
+    (unwind-protect
+        (save-window-excursion
+          (with-temp-buffer
+            (switch-to-buffer (current-buffer))
+            (org-mode)
+            (insert (format "[markdown](<%s>)\n[[%s][org]]\n`%s`\n" target target target)
+                    (format "\n| Table |\n|-------|\n| [[%s][cell]] |\n" target))
+            (unless (string-match-p "[[:space:]]" path)
+              (insert (format "\nBare (%s).\n" target)))
+            ;; On POSIX simulate the host's drive recognition and mapping.
+            ;; The chat resolver, existence check and file visit all run.
+            (cl-letf (((symbol-function 'file-name-absolute-p)
+                       (lambda (name)
+                         (or (and (not native) (equal name path))
+                             (funcall absolute-p name))))
+                      ((symbol-function 'expand-file-name)
+                       (lambda (name &optional directory)
+                         (if (and (not native) (equal name path))
+                             file
+                           (funcall expand name directory)))))
+              (unwind-protect
+                  (progn
+                    (gptel-ui-mode 1)
+                    (let ((chat (current-buffer)))
+                      (dolist (label (append '("markdown" "[org]" "`" "cell")
+                                             (unless (string-match-p "[[:space:]]" path)
+                                               '("Bare ("))))
+                        (switch-to-buffer chat)
+                        (goto-char (point-min))
+                        (search-forward label)
+                        (unless (equal label "Bare (") (backward-char))
+                        (let ((open (key-binding (kbd "C-c C-o"))))
+                          (should (eq open #'gptel-ui-links-open))
+                          (call-interactively open))
+                        (should (file-equal-p buffer-file-name file))
+                        (should (= (line-number-at-pos) 2))
+                        (should (= (current-column) 2)))
+                      (switch-to-buffer chat)))
+                (gptel-ui-mode -1)))))
+      (when-let* ((buffer (get-file-buffer file))) (kill-buffer buffer))
+      (delete-file file))))
 
 (ert-deftest gptel-ui-links-balanced-markdown-and-streaming ()
   (with-temp-buffer
@@ -349,7 +414,7 @@
           (gptel-ui-mode 1)
           (let ((suffix (point)))
             (insert "[[*Destination][go\nhttps://label.test")
-            (should (= gptel-ui--link-dirty-start suffix))
+            (should (= gptel-ui--dirty-start suffix))
             (gptel-ui-refresh)
             ;; Finishing, editing, breaking, and restoring the bracket link
             ;; must give the same result as parsing the current text anew.

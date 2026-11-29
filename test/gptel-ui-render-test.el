@@ -71,6 +71,97 @@
         (should (= (1- count) (cl-count-if #'overlay-buffer links)))
         (gptel-ui-render-test--matches-full)))))
 
+(defun gptel-ui-render-test--tables (&optional include-lines)
+  "Return whole-table overlays, also returning their lines if INCLUDE-LINES."
+  (let ((prop (if include-lines 'gptel-ui-tables 'gptel-ui-table)))
+    (cl-remove-if-not (lambda (ov) (overlay-get ov prop)) gptel-ui--overlays)))
+
+(ert-deftest gptel-ui-render-stream-preserves-historical-tables ()
+  (dolist (insert-chunk '(insert insert-before-markers))
+    (gptel-ui-render-test--buffer
+      (dotimes (i 12)
+        (when (> i 0) (insert "\n"))
+        (insert (format "| Item | Docs |\n| --- | --- |\n| %d | [manual](manual.el) |\n" i)))
+      (gptel-ui-mode 1)
+      (should (= 12 (length (gptel-ui-render-test--tables))))
+      (let ((owned (gptel-ui-render-test--tables t))
+            (table-end (point-max)))
+        ;; Include every line overlay and the wrapper.  A text/display cache
+        ;; alone would still leave parsing or allocation proportional to history.
+        (cl-letf (((symbol-function 'gptel-ui-tables--cells)
+                   (lambda (&rest _) (ert-fail "Resplit a historical table row")))
+                  ((symbol-function 'gptel-ui-tables--cell)
+                   (lambda (&rest _) (ert-fail "Reformatted a historical cell")))
+                  ((symbol-function 'gptel-ui-tables--layout)
+                   (lambda (&rest _) (ert-fail "Laid out a historical table")))
+                  ((symbol-function 'gptel-ui-tables--overlays)
+                   (lambda (&rest _) (ert-fail "Reallocated historical overlays"))))
+          (dolist (chunk '("answer " "continues\n" ""))
+            (funcall insert-chunk chunk)
+            (gptel-ui-refresh)
+            ;; Even insertion before all markers must leave the new prose
+            ;; outside both the enclosing table and its last line replacement.
+            (should-not (get-char-property table-end 'gptel-ui-tables))
+            (should-not (get-char-property table-end 'display))
+            (should (cl-every (lambda (ov) (and (overlay-buffer ov)
+                                                (memq ov gptel-ui--overlays)))
+                              owned))))
+        (gptel-ui-render-test--matches-full)))))
+
+(ert-deftest gptel-ui-render-table-boundary-edits-match-full ()
+  (gptel-ui-render-test--buffer
+    (insert "| [First](one.el) |\n| --- |\n| one |\n\n| [Second](two.el) |\n|")
+    (gptel-ui-mode 1)
+    (should (= 1 (length (gptel-ui-render-test--tables))))
+    ;; Stream the separator, an unterminated row, and a new complete row.
+    (dolist (chunk '(" --- |" "\n| par" "tial |\n" "| next |\n"))
+      (insert chunk)
+      (gptel-ui-render-test--matches-full)
+      (should (= 2 (length (gptel-ui-render-test--tables)))))
+    (goto-char (point-min))
+    (search-forward "| one")
+    (replace-match "| edited" t t)
+    ;; Removing the separating blank line joins both pipe runs into a table.
+    (forward-line 1)
+    (delete-char 1)
+    (gptel-ui-render-test--matches-full)
+    (should (= 1 (length (gptel-ui-render-test--tables))))
+    (insert "\n")
+    (gptel-ui-render-test--matches-full)
+    (should (= 2 (length (gptel-ui-render-test--tables))))
+    ;; Delete the second table and demote the first to ordinary prose
+    ;; before refreshing.  No zero-length owned overlays should survive.
+    (let ((old (gptel-ui-render-test--tables t)))
+      (delete-region (point) (point-max))
+      (goto-char (point-min))
+      (forward-line 1)
+      (delete-region (point) (progn (forward-line 1) (point)))
+      (gptel-ui-refresh)
+      (should-not (cl-some #'overlay-buffer old))
+      (should-not (gptel-ui-render-test--tables))
+      (goto-char (point-min))
+      (search-forward "First")
+      (should (equal (get-char-property (point) 'gptel-ui-link) "one.el"))
+      (gptel-ui-render-test--matches-full))))
+
+(ert-deftest gptel-ui-render-table-silent-role-changes ()
+  (gptel-ui-render-test--buffer
+    (insert "| Header |\n| --- |\n| value |\n\n")
+    (gptel-ui-mode 1)
+    (should (gptel-ui-render-test--tables))
+    (let ((pos (save-excursion (goto-char (point-min))
+                               (search-forward "value"))))
+      ;; Native role restoration can affect just one character inside a
+      ;; historical table while only an unrelated tail edit fires hooks.
+      (dolist (role '((tool . "one") response))
+        (insert " tail")
+        (with-silent-modifications
+          (put-text-property (1- pos) pos 'gptel role))
+        (gptel-ui-refresh)
+        (should (= (if (eq role 'response) 1 0)
+                   (length (gptel-ui-render-test--tables))))
+        (gptel-ui-render-test--matches-full)))))
+
 (ert-deftest gptel-ui-render-continued-markdown-destination ()
   (gptel-ui-render-test--buffer
     (insert "[label](https://example.com \"title\\\ncontinued\")\n")
@@ -172,7 +263,7 @@
           ((check (targets)
              ;; No edit or dirty suffix may be needed to invalidate links.
              (should (= tick (buffer-modified-tick)))
-             (should-not gptel-ui--link-dirty-start)
+             (should-not gptel-ui--dirty-start)
              (gptel-ui-refresh)
              (should (equal
                       (sort (cl-loop for ov in gptel-ui--overlays
@@ -404,18 +495,20 @@
   (let ((directory (make-temp-file "gptel-ui-render-" t)))
     (unwind-protect
         (gptel-ui-render-test--buffer
-          (insert "`new-file.el`\n")
+          (insert "`new-file.el`\n\n| Reference |\n| --- |\n| `new-file.el` |\n")
           (gptel-ui-mode 1)
+          (should-not (overlay-get (car (gptel-ui-render-test--tables)) 'keymap))
           (with-temp-file (expand-file-name "new-file.el" directory) (insert "ok"))
           (setq default-directory directory)
           (gptel-ui-refresh)
           (should (cl-some (lambda (ov) (overlay-get ov 'gptel-ui-links))
                            gptel-ui--overlays))
+          (should (overlay-get (car (gptel-ui-render-test--tables)) 'keymap))
           (delete-file (expand-file-name "new-file.el" directory))
-          (cl-letf (((symbol-function 'called-interactively-p) (lambda (&rest _) t)))
-            (gptel-ui-refresh))
+          (call-interactively #'gptel-ui-refresh)
           (should-not (cl-some (lambda (ov) (overlay-get ov 'gptel-ui-links))
-                               gptel-ui--overlays)))
+                               gptel-ui--overlays))
+          (should-not (overlay-get (car (gptel-ui-render-test--tables)) 'keymap)))
       (delete-directory directory t))))
 
 (provide 'gptel-ui-render-test)

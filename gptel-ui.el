@@ -93,10 +93,12 @@ after changing this option."
 (declare-function gptel-highlight-mode "gptel" (&optional arg))
 
 (defvar-local gptel-ui--overlays nil)
-(defvar-local gptel-ui--link-cache nil
-  "Last link render's modification tick, directory and excluded ranges.")
-(defvar-local gptel-ui--link-dirty-start nil
-  "Earliest complete source line needing link rendering, or nil.")
+(cl-defstruct (gptel-ui--render-cache (:constructor gptel-ui--make-render-cache))
+  tick directory mode exclusions table-width table-ranges)
+(defvar-local gptel-ui--render-cache nil
+  "Context of the last completed table and link render in this view.")
+(defvar-local gptel-ui--dirty-start nil
+  "Start of the earliest edited source line since the last refresh, or nil.")
 (defvar-local gptel-ui--timer nil)
 (defvar-local gptel-ui--saved nil)
 (defvar-local gptel-ui--face-cookie nil)
@@ -136,13 +138,14 @@ after changing this option."
     (push ov gptel-ui--overlays)
     ov))
 
-(defun gptel-ui--clear (&optional keep-links)
-  "Remove only overlays owned by this mode, optionally KEEP-LINKS."
+(defun gptel-ui--clear (&optional keep-cached)
+  "Remove owned overlays, preserving links and tables when KEEP-CACHED."
   (setq gptel-ui--overlays
         (cl-delete-if-not
          (lambda (ov)
-           (if (and keep-links (overlay-buffer ov)
-                    (overlay-get ov 'gptel-ui-links))
+           (if (and keep-cached (overlay-buffer ov)
+                    (or (overlay-get ov 'gptel-ui-links)
+                        (overlay-get ov 'gptel-ui-tables)))
                (progn
                  ;; Tool response spacing is recomputed on every refresh.
                  (when (overlay-get ov 'gptel-ui-tool-gap)
@@ -152,8 +155,8 @@ after changing this option."
              (delete-overlay ov)
              nil))
          gptel-ui--overlays))
-  (unless keep-links
-    (setq gptel-ui--link-cache nil gptel-ui--link-dirty-start nil))
+  (unless keep-cached
+    (setq gptel-ui--render-cache nil gptel-ui--dirty-start nil))
   (setq gptel-ui--turns nil
         gptel-ui--tool-starts nil
         gptel-ui--tool-response-starts nil
@@ -684,8 +687,8 @@ Only changed approval intervals in that buffer need a coalesced refresh."
       (unless (equal (window-margins window) (cons margin margin))
         (set-window-margins window margin margin)))))
 
-(defun gptel-ui--link-exclusions ()
-  "Snapshot structural, role and pending approval ranges excluding links."
+(defun gptel-ui--content-exclusions ()
+  "Snapshot block, report, role and approval ranges excluding tables and links."
   ;; Approval overlays can change without changing the modification tick.
   ;; Keep them out of the disjoint structural index: they can enclose blocks.
   (let ((ranges (append (gptel-ui--approval-ranges)
@@ -701,47 +704,97 @@ Only changed approval intervals in that buffer need a coalesced refresh."
                                  (< (cdr a) (cdr b))
                                (< (car a) (car b)))))))
 
-(defun gptel-ui--link-prefix-ranges (ranges end)
+(defun gptel-ui--prefix-ranges (ranges end)
   "Return the portion of sorted RANGES before END."
   (cl-loop for (beg . finish) in ranges
            while (< beg end) collect (cons beg (min finish end))))
 
-(defun gptel-ui--links (&optional force)
-  "Refresh links in the changed suffix, or all links when FORCE is non-nil.
-Structural renderers still run in full: fences, tables and role restoration
-can change link eligibility outside the edited lines.  Reuse the untouched
-prefix only when its exclusions and workspace are unchanged."
-  (let* ((ranges (gptel-ui--link-exclusions))
-         (tick (buffer-modified-tick))
-         (start (cond
-                 ((or force (null gptel-ui--link-cache)
-                      (not (equal default-directory (nth 1 gptel-ui--link-cache))))
-                  (point-min))
-                 (gptel-ui--link-dirty-start
-                  (if (derived-mode-p 'org-mode)
-                      (gptel-ui-links--org-rescan-start gptel-ui--link-dirty-start)
-                    gptel-ui--link-dirty-start))
-                 ;; Silent property restoration bypasses after-change hooks.
-                 ((/= tick (car gptel-ui--link-cache)) (point-min))
-                 (t (point-max)))))
-    (unless (equal (gptel-ui--link-prefix-ranges ranges start)
-                   (gptel-ui--link-prefix-ranges
-                    (nth 2 gptel-ui--link-cache) start))
-      (setq start (point-min)))
+(defun gptel-ui--render-start (force tick exclusions)
+  "Return the reusable prefix boundary given FORCE, TICK and EXCLUSIONS."
+  (let ((cache gptel-ui--render-cache))
+    (if (or force (null cache)
+            (not (equal default-directory (gptel-ui--render-cache-directory cache)))
+            (not (eq major-mode (gptel-ui--render-cache-mode cache))))
+        (point-min)
+      (let ((start (or gptel-ui--dirty-start
+                       (if (= tick (gptel-ui--render-cache-tick cache))
+                           (point-max) (point-min)))))
+        ;; Role restoration and approval overlays can change the untouched
+        ;; prefix even when an ordinary tail edit has supplied a dirty line.
+        (if (equal (gptel-ui--prefix-ranges exclusions start)
+                   (gptel-ui--prefix-ranges (gptel-ui--render-cache-exclusions cache) start))
+            start
+          (point-min))))))
+
+(defun gptel-ui--table-start (start)
+  "Back up from edited line START to the beginning of its pipe run."
+  (save-excursion
+    (goto-char start)
+    ;; A changed line can split a run even if it no longer starts with |.
+    ;; Prose after a known table end leaves the preceding table intact.
+    (unless (and (not (looking-at-p "[ \t]*|"))
+                 (rassq start (gptel-ui--render-cache-table-ranges gptel-ui--render-cache)))
+      (while (and (zerop (forward-line -1)) (looking-at-p "[ \t]*|"))
+        (setq start (point))))
+    start))
+
+(defun gptel-ui--tables (start width)
+  "Refresh tables from START at WIDTH and return their sorted source ranges."
+  (let ((cache gptel-ui--render-cache) kept tables ranges)
+    (setq start (cond ((or (null cache) (/= width (gptel-ui--render-cache-table-width cache)))
+                       (point-min))
+                      ((and gptel-ui--dirty-start (> start (point-min)))
+                       (gptel-ui--table-start start))
+                      (t start)))
+    (when (< start (point-max))
+      (setq tables (gptel-ui-tables-render start (point-max) #'gptel-ui--skip-p width)))
+    ;; Place retained table replacements ahead of heading/role overlays, as
+    ;; on a cold render, so response spacing uses the same visible line.
     (setq gptel-ui--overlays
           (cl-delete-if
            (lambda (ov)
-             (when (and (overlay-get ov 'gptel-ui-links)
-                        (>= (overlay-start ov) start))
-               (delete-overlay ov)
+             (when (overlay-get ov 'gptel-ui-tables)
+               (if (< (overlay-start ov) start)
+                   (progn
+                     ;; `insert-before-markers' can extend the last display
+                     ;; line and its wrapper over newly appended prose.
+                     (when (> (overlay-end ov) start)
+                       (move-overlay ov (overlay-start ov) start))
+                     (push ov kept))
+                 (delete-overlay ov))
                t))
            gptel-ui--overlays))
-    (when (< start (point-max))
-      (setq gptel-ui--overlays
-            (nconc (gptel-ui-links-render start (point-max) #'gptel-ui--skip-p)
-                   gptel-ui--overlays)))
-    (setq gptel-ui--link-cache (list tick default-directory ranges)
-          gptel-ui--link-dirty-start nil)))
+    (setq tables (nconc (nreverse kept) tables))
+    (dolist (ov tables)
+      (when (overlay-get ov 'gptel-ui-table)
+        (push (cons (overlay-start ov) (overlay-end ov)) ranges)))
+    (setq gptel-ui--excluded (append ranges gptel-ui--excluded)
+          gptel-ui--overlays (nconc tables gptel-ui--overlays))
+    (nreverse ranges)))
+
+(defun gptel-ui--links (start tables)
+  "Refresh links from START, accounting for changes to excluded TABLES."
+  (when (and gptel-ui--dirty-start (> start (point-min)))
+    (setq start (gptel-ui--link-change-start start))
+    (when (derived-mode-p 'org-mode)
+      (setq start (gptel-ui-links--org-rescan-start start))))
+  (when (and gptel-ui--render-cache
+             (not (equal (gptel-ui--prefix-ranges tables start)
+                         (gptel-ui--prefix-ranges
+                          (gptel-ui--render-cache-table-ranges gptel-ui--render-cache) start))))
+    (setq start (point-min)))
+  (setq gptel-ui--overlays
+        (cl-delete-if
+         (lambda (ov)
+           (when (and (overlay-get ov 'gptel-ui-links)
+                      (>= (overlay-start ov) start))
+             (delete-overlay ov)
+             t))
+         gptel-ui--overlays))
+  (when (< start (point-max))
+    (setq gptel-ui--overlays
+          (nconc (gptel-ui-links-render start (point-max) #'gptel-ui--skip-p)
+                 gptel-ui--overlays))))
 
 (defun gptel-ui--link-change-start (beg)
   "Return the start of the complete link source line containing BEG.
@@ -757,7 +810,7 @@ Include preceding lines continued by a backslash in a Markdown destination."
 ;;;###autoload
 (defun gptel-ui-refresh (&rest _)
   "Refresh the current chat's display without modifying its transcript.
-Interactively, also recheck unchanged links for local file availability."
+Interactively, rebuild tables and recheck links for local file availability."
   (interactive)
   (when gptel-ui-mode
     (when (timerp gptel-ui--timer) (cancel-timer gptel-ui--timer))
@@ -772,13 +825,18 @@ Interactively, also recheck unchanged links for local file availability."
           (gptel-ui--reports)
           (gptel-ui--roles)
           (gptel-ui--headings)
-          (let ((tables (gptel-ui-tables-render
-                         (point-min) (point-max) #'gptel-ui--skip-p)))
-            (dolist (ov tables)
-              (when (overlay-get ov 'gptel-ui-table)
-                (push (cons (overlay-start ov) (overlay-end ov)) gptel-ui--excluded)))
-            (setq gptel-ui--overlays (nconc tables gptel-ui--overlays)))
-          (gptel-ui--links (called-interactively-p 'interactive))
+          (let* ((exclusions (gptel-ui--content-exclusions))
+                 (tick (buffer-modified-tick))
+                 (start (gptel-ui--render-start (called-interactively-p 'any)
+                                                tick exclusions))
+                 (width (gptel-ui-tables--width))
+                 (tables (gptel-ui--tables start width)))
+            (gptel-ui--links start tables)
+            (setq gptel-ui--render-cache
+                  (gptel-ui--make-render-cache
+                   :tick tick :directory default-directory :mode major-mode
+                   :exclusions exclusions :table-width width :table-ranges tables)
+                  gptel-ui--dirty-start nil))
           (gptel-ui--tool-response-spacing)
           (setq gptel-ui--turns (sort (delete-dups gptel-ui--turns) #'<)))))))
 
@@ -786,12 +844,12 @@ Interactively, also recheck unchanged links for local file availability."
   "Coalesce changes into one display refresh in the current view.
 BEG, END and OLD-LENGTH identify an `after-change-functions' notification."
   (when (and gptel-ui-mode (integerp beg) (integerp end) (integerp old-length))
-    (save-match-data
-      (save-restriction
-        (widen)
-        (let ((start (gptel-ui--link-change-start beg)))
-          (setq gptel-ui--link-dirty-start
-                (min start (or gptel-ui--link-dirty-start start)))))))
+    (save-restriction
+      (widen)
+      (save-excursion
+        (goto-char beg)
+        (let ((start (line-beginning-position)))
+          (setq gptel-ui--dirty-start (min start (or gptel-ui--dirty-start start)))))))
   (when (and gptel-ui-mode (not (timerp gptel-ui--timer)))
     (setq gptel-ui--timer
           (run-at-time gptel-ui-refresh-delay nil
@@ -1001,15 +1059,13 @@ Use `gptel-ui-toggle-source' to view or edit the raw source."
       (setq gptel-ui-mode nil
             gptel-ui--clone-state (list gptel-ui--highlight-was-on)
             gptel-ui--overlays nil gptel-ui--timer nil
+            gptel-ui--render-cache nil gptel-ui--dirty-start nil
             gptel-ui--saved nil gptel-ui--window-margins nil
             gptel-ui--native-header nil gptel-ui--installed-header nil
             gptel-ui--excluded nil gptel-ui--indexed-ranges nil
             gptel-ui--range-index [] gptel-ui--turns nil
             gptel-ui--tool-starts nil gptel-ui--tool-response-starts nil
             gptel-ui--expanded-reports (copy-sequence gptel-ui--expanded-reports))
-      ;; Optional renderer caches must not retain source-owned link overlays.
-      (dolist (variable '(gptel-ui--link-cache gptel-ui--link-dirty-start))
-        (when (local-variable-p variable) (set variable nil)))
       ;; Face-remap removal mutates the entry's list spine.  Retain its spec
       ;; identities for the cookie while making that spine private first.
       (setq-local face-remapping-alist
