@@ -200,6 +200,63 @@
           (should (invisible-p body))
           (should (equal-including-properties source (buffer-string))))))))
 
+(ert-deftest gptel-ui-integration-table-editor-preserves-roles-and-undo ()
+  (dolist (mode '(org-mode markdown-mode))
+    (gptel-ui-integration-test--chat mode
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (let* ((chat (current-buffer))
+               (heading "| Asked |\n| --- |\n| same |\n")
+               (answer "| same |\n| old |\nMore from the assistant.\n")
+               (tail "\nUser draft.\n")
+               (roles '(gptel response front-sticky (gptel)))
+               (before (concat heading answer tail))
+               (note "Independent chat edit")
+               editor)
+          (insert heading (apply #'propertize answer roles) tail)
+          (gptel-ui-mode 1)
+          (buffer-enable-undo)
+          (goto-char (point-min))
+          (unwind-protect
+              (progn
+                (call-interactively (key-binding (kbd "RET")))
+                (setq editor (current-buffer))
+                (should-not (eq chat editor))
+                (goto-char (point-min))
+                (search-forward "Asked")
+                (replace-match "Question" t t)
+                ;; Remove the user's copy of an identical response row.
+                ;; A character-only diff can align the surviving row with
+                ;; the wrong original and silently change its conversation role.
+                (forward-line 2)
+                (delete-region (point) (line-beginning-position 2))
+                (search-forward "old")
+                (replace-match "revised" t t)
+                ;; Another edit can arrive in the chat while the draft owns
+                ;; the command loop.  It must remain independently undoable.
+                (with-current-buffer chat (goto-char (point-max)) (insert note))
+                (call-interactively (key-binding (kbd "C-c C-c")))
+                (should (eq (current-buffer) chat))
+                (let ((new-heading "| Question |\n| --- |\n")
+                      (new-answer "| same |\n| revised |\nMore from the assistant.\n"))
+                  (should (equal (buffer-string) (concat new-heading new-answer tail note)))
+                  (should (equal (alist-get 'response (gptel--get-buffer-bounds))
+                                 (list (list (1+ (length new-heading))
+                                             (1+ (+ (length new-heading) (length new-answer)))))))
+                  (goto-char (point-min))
+                  (search-forward "revis")
+                  (should (memq 'gptel (get-text-property (1- (point)) 'front-sticky))))
+                (undo-boundary)
+                (undo-only 1)
+                (should (equal (buffer-string) (concat before note)))
+                (should (equal (alist-get 'response (gptel--get-buffer-bounds))
+                               (list (list (1+ (length heading))
+                                           (1+ (+ (length heading) (length answer)))))))
+                (let ((last-command 'undo)) (undo-only 1))
+                (should (equal (buffer-string) before)))
+            (when (and (buffer-live-p editor) (not (eq editor chat)))
+              (kill-buffer editor))))))))
+
 (ert-deftest gptel-ui-integration-native-approval-controls-survive ()
   (dolist (mode '(org-mode markdown-mode))
     (gptel-ui-integration-test--chat mode

@@ -21,8 +21,18 @@
 (declare-function gptel-ui-links-string "gptel-ui-links"
                   (label target))
 
+(autoload 'gptel-ui-edit-table "gptel-ui-table-edit" nil t)
+
+(defvar gptel-ui-tables-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'gptel-ui-edit-table)
+    (define-key map [mouse-1] #'gptel-ui-edit-table)
+    map)
+  "Keymap for selecting and editing a displayed table.")
+
 (defvar gptel-ui-tables-link-map
   (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map gptel-ui-tables-map)
     (define-key map (kbd "C-c C-o") #'gptel-ui-links-open)
     map)
   "Keymap on rendered tables with link actions.")
@@ -36,6 +46,9 @@
 This is a display-column limit, measured using the fixed-pitch table font."
   :type '(choice (const :tag "Fit window" nil) (integer :tag "Columns"))
   :group 'gptel-ui-tables)
+
+(defvar-local gptel-ui-tables--window-width nil
+  "Last measured width available for tables when this buffer was visible.")
 
 (defface gptel-ui-table
   '((t (:inherit fixed-pitch :height 1.0 :weight normal :slant normal)))
@@ -101,12 +114,18 @@ This is a display-column limit, measured using the fixed-pitch table font."
 (defun gptel-ui-tables--width ()
   "Return the width available for a table in this buffer."
   (let ((windows (get-buffer-window-list (current-buffer) nil t)))
-    (if windows
-        (let ((columns (cl-loop for window in windows minimize
-                                (/ (window-body-width window t)
-                                   (max 1 (window-font-width window 'gptel-ui-table))))))
-          (max 1 (min (- columns 4) (or gptel-ui-table-width columns))))
-      (max 1 (or gptel-ui-table-width (- (window-body-width) 4))))))
+    (when windows
+      (setq gptel-ui-tables--window-width
+            (- (cl-loop for window in windows minimize
+                        (/ (window-body-width window t)
+                           (max 1 (window-font-width window 'gptel-ui-table))))
+               4)))
+    ;; A chat can keep streaming while its table editor occupies the window.
+    ;; Its cached tables still fit when it returns to the same window.
+    (max 1 (if gptel-ui-tables--window-width
+               (min gptel-ui-tables--window-width
+                    (or gptel-ui-table-width gptel-ui-tables--window-width))
+             (or gptel-ui-table-width (- (window-body-width) 4))))))
 
 (defun gptel-ui-tables--cell (text)
   "Return display TEXT with unobtrusive inline markup."
@@ -249,7 +268,7 @@ Return groups of display lines, each preceded by its source position."
     ;; Don't inherit Org Modern's inverse video from a source pipe.
     (overlay-put table 'face '(:inherit default :inverse-video nil :underline nil
                                :overline nil :strike-through nil :box nil :extend nil))
-    (overlay-put table 'help-echo "Table · C-c C-v to view or edit the original source")
+    (overlay-put table 'help-echo "Click or RET to select, copy, or edit this table")
     ;; A multi-line display string is atomic to Emacs motion.  Divide each
     ;; source row among its display lines so even the middle of a wrapped
     ;; cell can become window-start.  Keep the newline on the preceding line.
@@ -269,10 +288,12 @@ Return groups of display lines, each preceded by its source position."
                       (push ov overlays)
                       (setq pos stop)))
     (overlay-put table 'gptel-ui-table-lines (nreverse lines))
-    (when (cl-some (lambda (line)
-                     (text-property-not-all 0 (length line) 'gptel-ui-link nil line))
-                   (overlay-get table 'gptel-ui-table-lines))
-      (overlay-put table 'keymap gptel-ui-tables-link-map))
+    (overlay-put table 'keymap
+                 (if (cl-some (lambda (line)
+                                (text-property-not-all 0 (length line) 'gptel-ui-link nil line))
+                              (overlay-get table 'gptel-ui-table-lines))
+                     gptel-ui-tables-link-map
+                   gptel-ui-tables-map))
     (cons table (nreverse overlays))))
 
 (defun gptel-ui-tables-render (start end &optional skip-p width)

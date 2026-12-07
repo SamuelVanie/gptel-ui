@@ -58,6 +58,7 @@ cutting text retains the original content for undoing or moving it.
 | Action | Key or command |
 | --- | --- |
 | Open a file or web link | Click or `RET` on the reference |
+| Select, copy, or edit a table | Click ordinary table text or press `RET` in the table |
 | Open or choose a link inside a table | `C-c C-o` |
 | Expand report details | Click or `RET` on its header |
 | Read or edit the original source | `C-c C-v` |
@@ -71,7 +72,13 @@ cutting text retains the original content for undoing or moving it.
 File references support project-relative and absolute paths, Markdown and
 Org links, and line/column suffixes. Relative references resolve from the
 chat's working directory. Existing backtick-quoted filenames also become
-links. Use the source view to edit rendered tables and inspect their markup.
+links.
+
+The table editor opens just the pipe-delimited table in the same window.
+Drag to select text, or set the mark with `C-SPC`, move point, and copy with
+`M-w`. Press `C-c C-c` to apply edits and return to the chat, or `C-c C-k`
+to return after copying or discard a draft. Typing in the editor leaves the
+chat's display cache untouched until you apply the edit.
 
 The reading view uses overlays and buffer-local settings. It does not
 rewrite conversations or alter their message roles, request behavior,
