@@ -180,6 +180,7 @@ Native approval actions continue to come from the original overlay.")
 
 (defun gptel-ui-next-approval (&optional previous)
   "Visit the next pending tool approval across all buffers, wrapping around.
+Display the prompt in the selected window.
 With PREVIOUS non-nil, visit the previous approval instead.  At the prompt,
 native bindings for `gptel--accept-tool-calls', `gptel--reject-tool-calls',
 `gptel--steer-tool-calls' and `gptel--inspect-tool-calls' remain available.
@@ -202,7 +203,8 @@ No tool is run by moving."
                ordered)
               (car ordered))))
     (unless target (user-error "No pending tool approvals"))
-    (pop-to-buffer (overlay-buffer target))
+    (let ((switch-to-buffer-obey-display-actions nil))
+      (switch-to-buffer (overlay-buffer target) nil t))
     (let ((destination (gptel-ui-tools--approval-position target)))
       (unless (<= (point-min) destination (point-max)) (widen))
       (goto-char destination))

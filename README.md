@@ -44,8 +44,8 @@ their existing shortcuts.
 The header puts a clickable pending-approval count before the chat identity
 and live status. It includes approvals in other chats and hidden subagent
 buffers, so a busy main conversation cannot scroll the notice away. Click
-the count or use `C-c ]` / `C-c [` to cycle through approval prompts; at the
-prompt, `C-c C-c` accepts and `C-c C-k` refuses using gptel's native controls.
+the count or use `C-c ]` / `C-c [` to visit each prompt in the current window.
+At the prompt, `C-c C-c` accepts and `C-c C-k` refuses using gptel's native controls.
 Cycling wraps around and remains available after jumping into a subagent.
 The compact header hides the native Prompt/model controls by default; set
 `gptel-ui-header-details` to `t` to include them again.
