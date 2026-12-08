@@ -87,10 +87,18 @@ after changing this option."
 (defvar gptel-mode)
 (defvar gptel-model)
 (defvar gptel-use-header-line)
+(defvar gptel--request-alist)
+(defvar gptel--fsm-last)
+(defvar gptel-agent--runs)
+(defvar gptel-agent-discussion--requests)
 (defvar gptel-prompt-prefix-alist)
 (defvar gptel-response-prefix-alist)
 (defvar gptel-ui-mode)
 (declare-function gptel-highlight-mode "gptel" (&optional arg))
+(declare-function gptel-fsm-p "gptel-request" (fsm))
+(declare-function gptel-fsm-state "gptel-request" (fsm))
+(declare-function gptel-fsm-info "gptel-request" (fsm))
+(declare-function gptel-agent-discussion--active-p "gptel-agent-discussion" (fsm))
 
 (defvar-local gptel-ui--overlays nil)
 (cl-defstruct (gptel-ui--render-cache (:constructor gptel-ui--make-render-cache))
@@ -638,9 +646,111 @@ Only changed approval intervals in that buffer need a coalesced refresh."
                "\nClick to visit the next approval, or "
                (substitute-command-keys "\\[gptel-ui-next-approval]"))))))
 
+(defvar gptel-ui--requests (make-hash-table :test #'eq :weakness 'key)
+  "Outstanding request FSMs.  A paused value marks explicitly cancelled tools.")
+(defvar gptel-ui--tool-request nil
+  "Request dispatching tools, including approvals in the minibuffer.")
+
+(defun gptel-ui--activity-changed (&rest _)
+  "Refresh activity in all open chat headers."
+  (when gptel-ui--watching-approvals (force-mode-line-update t)))
+
+(defun gptel-ui--set-request-activity (fsm status)
+  "Record STATUS for FSM and refresh chat headers when it changes."
+  (unless (eq status (gethash fsm gptel-ui--requests))
+    (if status (puthash fsm status gptel-ui--requests)
+      (remhash fsm gptel-ui--requests))
+    (gptel-ui--activity-changed)))
+
+(defun gptel-ui--observe-request (fsm)
+  "Record FSM's current activity, and return FSM unchanged."
+  (when (and (fboundp 'gptel-fsm-p) (gptel-fsm-p fsm))
+    (gptel-ui--set-request-activity
+     fsm (pcase (gptel-fsm-state fsm)
+           ((or 'nil 'DONE 'ERRS 'ABRT) nil)
+           ('INIT (not (plist-get (gptel-fsm-info fsm) :dry-run)))
+           ('TOOL (or (gethash fsm gptel-ui--requests) t))
+           (_ t))))
+  fsm)
+
+(defun gptel-ui--observe-transition (function fsm &optional state)
+  "Observe FSM even if a handler in FUNCTION fails while entering STATE."
+  (let (returned)
+    (unwind-protect (prog1 (funcall function fsm state) (setq returned t))
+      ;; A WAIT handler can signal before or after creating its transport.
+      (if (and (not returned) (eq (gptel-fsm-state fsm) 'WAIT)
+               (not (cl-find fsm gptel--request-alist :key #'cadr)))
+          (gptel-ui--set-request-activity fsm nil)
+        (gptel-ui--observe-request fsm)))))
+
+(defun gptel-ui--dispatch-tools (function fsm)
+  "Observe a new or resumed tool dispatch by FUNCTION for FSM."
+  (let ((gptel-ui--tool-request fsm))
+    (when (eq (gethash fsm gptel-ui--requests) 'paused)
+      (gptel-ui--set-request-activity fsm t))
+    (funcall function fsm)))
+
+(defun gptel-ui--tool-decision (status overlay)
+  "Set STATUS on the request addressed by OVERLAY or the minibuffer."
+  (let* ((info (and (overlayp overlay) (overlay-get overlay 'info)))
+         (fsm (if info
+                  (cl-loop for request being the hash-keys of gptel-ui--requests
+                           when (eq (gptel-fsm-info request) info) return request)
+                gptel-ui--tool-request)))
+    (when (and fsm (eq (gptel-fsm-state fsm) 'TOOL))
+      (gptel-ui--set-request-activity fsm status))))
+
+(defun gptel-ui--tools-cancelled (&optional _calls overlay)
+  "Pause the request whose tools were cancelled from OVERLAY."
+  ;; Native Cancel leaves the FSM in TOOL so the user can resume it later.
+  (gptel-ui--tool-decision 'paused overlay))
+
+(defun gptel-ui--tools-accepted (&optional _calls overlay)
+  "Resume the request whose tools were accepted from OVERLAY."
+  (gptel-ui--tool-decision t overlay))
+
+(with-eval-after-load 'gptel-request
+  ;; Observe the whole turn.  The transport alist loses its entry while
+  ;; an asynchronous tool runs.  Requests can start before any chat opens.
+  (advice-add 'gptel-request :filter-return #'gptel-ui--observe-request)
+  (advice-add 'gptel--fsm-transition :around #'gptel-ui--observe-transition)
+  (advice-add 'gptel--handle-tool-use :around #'gptel-ui--dispatch-tools)
+  (advice-add 'gptel--reject-tool-calls :after #'gptel-ui--tools-cancelled)
+  (advice-add 'gptel--accept-tool-calls :before #'gptel-ui--tools-accepted)
+  ;; Pick up requests that were already in progress when the UI loaded.
+  (dolist (entry (bound-and-true-p gptel--request-alist))
+    (gptel-ui--observe-request (cadr entry)))
+  (when (bound-and-true-p gptel-agent-discussion--requests)
+    (maphash (lambda (fsm _) (gptel-ui--observe-request fsm))
+             gptel-agent-discussion--requests))
+  (dolist (buffer (buffer-list))
+    (when-let* (((local-variable-p 'gptel--fsm-last buffer))
+                (fsm (buffer-local-value 'gptel--fsm-last buffer))
+                ((fboundp 'gptel-fsm-p)) ((gptel-fsm-p fsm))
+                ;; Preview and inspection buffers can hold unsent INIT FSMs.
+                ((not (eq (gptel-fsm-state fsm) 'INIT))))
+      (gptel-ui--observe-request fsm))))
+
+(with-eval-after-load 'gptel-agent-tools
+  ;; A worker can finish between model requests, e.g. during retry backoff.
+  (advice-add 'gptel-agent--run-finish :after #'gptel-ui--activity-changed))
+
+(defun gptel-ui--agent-working-p ()
+  "Whether any gptel request or delegated agent is working in this Emacs."
+  (or (and (bound-and-true-p gptel-agent--runs) (> (hash-table-count gptel-agent--runs) 0))
+      (cl-loop for fsm being the hash-keys of gptel-ui--requests using (hash-values status)
+               thereis (and (eq status t)
+                            (buffer-live-p (plist-get (gptel-fsm-info fsm) :buffer))
+                            (if (fboundp 'gptel-agent-discussion--active-p)
+                                (gptel-agent-discussion--active-p fsm)
+                              (not (memq (gptel-fsm-state fsm) '(DONE ERRS ABRT))))))))
+
 (defun gptel-ui--header ()
   "Return a compact conversation header, with approvals before other details."
   (concat (gptel-ui--approval-header)
+          (when (gptel-ui--agent-working-p)
+            (propertize "  ● Agent working" 'face 'success
+                        'help-echo "A gptel request is active in Emacs"))
           (propertize "  ◉  CHAT" 'face 'gptel-ui-assistant)
           (propertize (concat "    " (file-name-nondirectory (directory-file-name default-directory)))
                       'face 'gptel-ui-muted)
