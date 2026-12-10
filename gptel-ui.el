@@ -749,8 +749,8 @@ Only changed approval intervals in that buffer need a coalesced refresh."
   "Return a compact conversation header, with approvals before other details."
   (concat (gptel-ui--approval-header)
           (when (gptel-ui--agent-working-p)
-            (propertize "  ● Agent working" 'face 'success
-                        'help-echo "A gptel request is active in Emacs"))
+            (propertize " ●" 'face 'success
+                        'help-echo "Agent working in this Emacs session"))
           (propertize "  ◉  CHAT" 'face 'gptel-ui-assistant)
           (propertize (concat "    " (file-name-nondirectory (directory-file-name default-directory)))
                       'face 'gptel-ui-muted)

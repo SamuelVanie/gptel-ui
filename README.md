@@ -47,7 +47,7 @@ buffers, so a busy main conversation cannot scroll the notice away. Click
 the count or use `C-c ]` / `C-c [` to visit each prompt in the current window.
 At the prompt, `C-c C-c` accepts and `C-c C-k` refuses using gptel's native controls.
 Cycling wraps around and remains available after jumping into a subagent.
-Every chat header also shows **● Agent working** while gptel is handling a
+Every chat header also shows a **●** while gptel is handling a
 request anywhere in this Emacs session, including a tool call in a hidden
 buffer. The marker clears when the last request or delegated agent finishes.
 The compact header hides the native Prompt/model controls by default; set
