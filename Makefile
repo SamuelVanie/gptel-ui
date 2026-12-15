@@ -1,6 +1,7 @@
 EMACS ?= emacs
 ELFILES := $(wildcard gptel-ui*.el gptel-runner-chat*.el)
-TESTFILES := $(filter-out test/gptel-ui-integration-test.el,$(wildcard test/*-test.el))
+INTEGRATION_TESTFILES := $(wildcard test/gptel-ui-integration*-test.el)
+TESTFILES := $(filter-out $(INTEGRATION_TESTFILES),$(wildcard test/*-test.el))
 INTEGRATION_LOAD_PATH ?=
 
 .PHONY: test integration-test compile checkdoc clean
@@ -12,7 +13,7 @@ test: clean
 integration-test:
 	$(EMACS) -Q --batch $(INTEGRATION_LOAD_PATH) -L . -L test \
 	  --eval '(setq load-prefer-newer t)' \
-	  -l test/gptel-ui-integration-test.el -f ert-run-tests-batch-and-exit
+	  $(foreach file,$(INTEGRATION_TESTFILES),-l $(file)) -f ert-run-tests-batch-and-exit
 
 compile: clean
 	$(EMACS) -Q --batch -L . --eval \

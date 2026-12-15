@@ -109,7 +109,10 @@
   (dolist (pair '(("```elisp" . "```") ("~~~~txt" . "~~~~")
                   ("```tool" . "```")
                   ("#+begin_src elisp" . "#+end_src")
-                  ("#+begin_example" . "#+end_example")))
+                  ("#+begin_example" . "#+end_example")
+                  ("#+begin_quote" . "#+end_quote")
+                  ("#+begin_reasoning" . "#+end_reasoning")
+                  ("#+begin_note" . "#+end_note")))
     (ert-info ((format "Delimiters %S" pair))
       (gptel-ui-blocks-test--buffer
         (let ((gptel-prompt-prefix-alist '((text-mode . "@user\n")))
@@ -163,6 +166,56 @@
           (should (equal gptel-ui--excluded
                          (list (cons reasoning end) (cons (point-min) reasoning))))
           (gptel-ui-blocks-test--answer-visible answer))))))
+
+(ert-deftest gptel-ui-blocks-interrupted-reasoning-stops-before-next-turn ()
+  (dolist (org '(nil t))
+    (dolist (role '(ignore response))
+      (ert-info ((format "Org %S, reasoning role %S" org role))
+        (gptel-ui-blocks-test--buffer
+          (insert (if org "#+begin_reasoning\n"
+                    (propertize "``` reasoning\n" 'gptel 'ignore))
+                  (propertize "partial\n@user\n[Hidden](ignored.md)" 'gptel role))
+          (let ((end (point)) code code-end answer)
+            (insert "\n\n@user\nAnother question.\n\n")
+            ;; A matching fence in a later code panel belongs to that panel.
+            (setq code (point))
+            (insert (propertize (if org
+                                    "#+begin_src text\n#+end_reasoning\n#+end_src"
+                                  "```\nliteral\n```")
+                                'gptel 'response))
+            (setq code-end (point))
+            (insert (propertize "\n" 'gptel 'response))
+            (setq answer (point))
+            (insert (propertize "# Summary\n[Result](https://example.org/result)\n"
+                                'gptel 'response))
+            (gptel-ui-mode 1)
+            (should (equal gptel-ui--excluded
+                           (list (cons code code-end) (cons (point-min) end))))
+            (gptel-ui-blocks-test--answer-visible answer)))))))
+
+(ert-deftest gptel-ui-blocks-complete-reasoning-keeps-nested-code-and-tools ()
+  (dolist (org '(nil t))
+    (dolist (role '(ignore response))
+      (ert-info ((format "Org %S, reasoning role %S" org role))
+        (gptel-ui-blocks-test--buffer
+          (insert (if org "#+begin_reasoning\n"
+                    (propertize "``` reasoning\n" 'gptel 'ignore))
+                  (propertize "Thinking\n```text\nliteral\n```\nMore" 'gptel role)
+                  "\n\n"
+                  (if org "#+begin_tool (Read)"
+                    (propertize "``` tool (Read)" 'gptel 'ignore))
+                  (propertize "\n(:name \"Read\")\n\nresult" 'gptel '(tool . "read-1"))
+                  (if org "\n#+end_tool\n" (propertize "\n```\n" 'gptel 'ignore))
+                  (propertize "[Hidden](ignored.md)" 'gptel role)
+                  (if org "\n#+end_reasoning" (propertize "\n```" 'gptel 'ignore)))
+          (let ((end (point)))
+            (insert "\n\n")
+            (let ((answer (point)))
+              (insert (propertize "Done.\n# Summary\n[Result](https://example.org/result)\n"
+                                  'gptel 'response))
+              (gptel-ui-mode 1)
+              (should (equal gptel-ui--excluded (list (cons (point-min) end))))
+              (gptel-ui-blocks-test--answer-visible answer))))))))
 
 (provide 'gptel-ui-blocks-test)
 ;;; gptel-ui-blocks-test.el ends here

@@ -204,6 +204,38 @@ after changing this option."
         found)
       (gptel-ui--excluded-p beg end)))
 
+(defun gptel-ui--reasoning-bounds (org closing)
+  "Return (CLOSE-BEG . END) for native reasoning starting at point.
+ORG selects Org wrappers, and CLOSING matches the closing delimiter.
+After an abort CLOSE-BEG is nil and END stops before the next prompt."
+  (let (close-beg end)
+    (while (not end)
+      ;; Both ignored and included reasoning are tagged.  Markdown wrappers
+      ;; are ignored too, so a closing fence can end the same property run.
+      (goto-char (or (text-property-any (point) (point-max) 'gptel nil)
+                     (point-max)))
+      (let ((limit (point)))
+        (if (and (not org) (not (bolp))
+                 (save-excursion (beginning-of-line) (looking-at closing)))
+            (beginning-of-line)
+          ;; Org wrappers and non-streaming separators are untagged.
+          (skip-chars-forward " \t\r\n"))
+        (cond
+         ((and (eq (get-text-property (point) 'gptel) (unless org 'ignore))
+               (looking-at closing))
+          (setq close-beg (point) end (match-end 0)))
+         ;; A tool result can interrupt reasoning.  Cross only its native
+         ;; wrappers, never arbitrary untagged text between two responses.
+         ((and (looking-at "^\\(?:#\\+begin_tool\\|```+ tool\\) .*$")
+               (eq (car-safe (get-text-property (match-end 0) 'gptel)) 'tool))
+          (goto-char (match-end 0)))
+         ((and org (> limit (point-min))
+               (eq (car-safe (get-text-property (1- limit) 'gptel)) 'tool)
+               (looking-at "^#\\+end_tool\n"))
+          (goto-char (match-end 0)))
+         (t (setq end limit)))))
+    (cons close-beg end)))
+
 (defun gptel-ui--blocks ()
   "Give code, quotations and native tools distinct visual treatments."
   (goto-char (point-min))
@@ -226,35 +258,40 @@ after changing this option."
              (body-beg (min (point-max) (1+ opening-end)))
              close-beg end)
         (forward-line 1)
-        (let ((role (get-text-property body-beg 'gptel)))
-          (if (and tool (eq (car-safe role) 'tool))
-              (progn
-                ;; Native results can contain arbitrary fences.  Their role
-                ;; boundary, not a fence in the output, ends the tool body.
-                (while (and (< (point) (point-max))
-                            (equal (get-text-property (point) 'gptel) role))
-                  (goto-char (next-single-property-change
-                              (point) 'gptel nil (point-max))))
-                (setq end (point))
-                ;; gptel puts this separator newline outside the tool role.
-                (when (eq (char-after) ?\n) (forward-char))
-                (when (and (bolp)
-                           (memq (get-text-property (point) 'gptel) '(nil ignore))
-                           (looking-at closing))
-                  (setq close-beg (point) end (match-end 0))))
-            ;; Ordinary code belongs to the message that opened it.  Native
-            ;; wrappers (e.g. ignored Markdown reasoning fences) can straddle
-            ;; multiple roles.  Reuse the limit for blocks in the same run.
+        (let ((role (get-text-property body-beg 'gptel))
+              (opening-role (get-text-property fence-beg 'gptel)))
+          (cond
+           ((if kind
+                (and (equal (downcase kind) "reasoning") (null opening-role)
+                     (memq role '(ignore response)))
+              (and (equal (downcase info) "reasoning") (eq opening-role 'ignore)))
+            (pcase-setq `(,close-beg . ,end) (gptel-ui--reasoning-bounds kind closing)))
+           ((and tool (eq (car-safe role) 'tool))
+            ;; Native results can contain arbitrary fences.  Their role
+            ;; boundary, not a fence in the output, ends the tool body.
+            (while (and (< (point) (point-max))
+                        (equal (get-text-property (point) 'gptel) role))
+              (goto-char (next-single-property-change
+                          (point) 'gptel nil (point-max))))
+            (setq end (point))
+            ;; gptel puts this separator newline outside the tool role.
+            (when (eq (char-after) ?\n) (forward-char))
+            (when (and (bolp)
+                       (memq (get-text-property (point) 'gptel) '(nil ignore))
+                       (looking-at closing))
+              (setq close-beg (point) end (match-end 0))))
+           (t
+            ;; Ordinary blocks belong to the message that opened them.
+            ;; Reuse the limit for blocks in the same run.
             (let ((limit (point-max)))
-              (when (and code (memq (get-text-property fence-beg 'gptel)
-                                    '(nil response)))
+              (when (memq opening-role '(nil response))
                 (when (<= role-end fence-beg)
                   (setq role-end (next-single-property-change
                                   fence-beg 'gptel nil (point-max))))
                 (setq limit role-end))
               (if (and (<= (point) limit) (re-search-forward closing limit t))
                   (setq close-beg (line-beginning-position) end (line-end-position))
-                (setq end limit)))))
+                (setq end limit))))))
         (push (cons beg end) gptel-ui--excluded)
         (when tool
           (let ((decorations (gptel-ui-tools-render-block
@@ -311,7 +348,9 @@ PREFIX means an existing prefix is replaced, otherwise insert a caption."
     (if prefix
         (gptel-ui--overlay beg end 'display caption 'priority 30
                            'gptel-ui-copy-prefix assistant
-                           'gptel-ui-copy-newline (eq (char-after end) ?\n))
+                           'gptel-ui-copy-newline
+                           (and (eq (char-after end) ?\n)
+                                (not (get-text-property end 'gptel))))
       (if-let* ((opening (cl-find-if
                           (lambda (ov) (or (overlay-get ov 'gptel-ui-code-opening)
                                            (overlay-get ov 'gptel-ui-block-opening)))
@@ -325,9 +364,26 @@ PREFIX means an existing prefix is replaced, otherwise insert a caption."
   "Return this major mode's RESPONSE or prompt prefix if it labels a turn."
   (let* ((var (if response 'gptel-response-prefix-alist 'gptel-prompt-prefix-alist))
          (prefix (and (boundp var) (alist-get major-mode (symbol-value var)))))
-    ;; Newlines alone separate paragraphs too.  Use native role properties
-    ;; for these prefixes, just as for an empty prefix.
-    (and (stringp prefix) (string-match-p "[^\n]" prefix) prefix)))
+    ;; Whitespace alone separates paragraphs too.  Use native role
+    ;; properties for these prefixes, just as for an empty prefix.
+    (and (stringp prefix) (string-match-p "[^ \t\n]" prefix) prefix)))
+
+(defun gptel-ui--assistant-prefix-p (beg end)
+  "Whether the untagged prefix at BEG through END introduces a reply."
+  ;; In a native chat the prefix is outside the response.  An identical
+  ;; line in a draft has no response immediately after it.
+  (or (save-excursion
+        (goto-char end)
+        (skip-chars-forward " \t\n")
+        (or (text-property-any end (min (point-max) (1+ (point))) 'gptel 'response)
+            ;; A tool or reasoning block can precede the answer.  Org tags
+            ;; the body, while gptel tags Markdown fences as ignored.
+            (and (looking-at-p "\\(?:#\\+begin_\\|```+[ \t]*\\)\\(?:tool\\|reasoning\\)\\b")
+                 (text-property-not-all
+                  (point) (min (point-max) (+ (line-end-position) 2)) 'gptel nil))))
+      ;; Keep supporting a standalone, unpropertized reply outside gptel.
+      (and (= beg (point-min)) (not (bound-and-true-p gptel-mode))
+           (not (text-property-not-all beg (point-max) 'gptel nil)))))
 
 (defun gptel-ui--roles ()
   "Label each assistant turn once, including its tools and final response."
@@ -336,7 +392,7 @@ PREFIX means an existing prefix is replaced, otherwise insert a caption."
          (name (if (and response (string-match "@[[:alnum:]_-]+" response))
                    (substring (match-string 0 response) 1)
                  gptel-ui-assistant-name))
-         (assistant-prefixes (make-hash-table :test #'eql))
+         (prefix-starts (make-hash-table :test #'eql))
          (pos (point-min)) events assistant-active tool-pending)
     ;; Gather boundaries first, then read them in transcript order.  A tool
     ;; result interrupts the response text property, not the speaker's turn.
@@ -346,38 +402,38 @@ PREFIX means an existing prefix is replaced, otherwise insert a caption."
         (while (re-search-forward
                 (concat "^" (regexp-quote (string-remove-suffix "\n" (car spec)))
                         (when (string-suffix-p "\n" (car spec)) "$")) nil t)
-          (let ((beg (match-beginning 0)) (end (match-end 0)))
-            (unless (or (gptel-ui--skip-p beg end)
-                        (and (not (cdr spec)) (eq (get-text-property beg 'gptel) 'response)))
-              (when (cdr spec) (puthash beg t assistant-prefixes))
+          (let* ((beg (match-beginning 0)) (end (match-end 0))
+                 (after (min (point-max) (+ beg (length (car spec))))))
+            (unless (or (text-property-not-all beg after 'gptel nil)
+                        (gptel-ui--skip-p beg end)
+                        (and (cdr spec) (not (gptel-ui--assistant-prefix-p beg after))))
+              ;; The prose scan below skips indentation before its lookup.
+              (puthash (+ beg (string-match-p "[^ \t\n]" (car spec))) t prefix-starts)
               (push (list beg end (if (cdr spec) 'assistant-prefix 'user-prefix)
                           (string-suffix-p "\n" (car spec))) events))))))
     (dolist (beg gptel-ui--tool-starts)
       (push (list beg beg 'tool) events))
     (while (< pos (point-max))
-      (let ((next (next-single-property-change pos 'gptel nil (point-max))))
-        (when (eq (get-text-property pos 'gptel) 'response)
-          (save-excursion
-            (goto-char pos)
-            (skip-chars-forward " \t\n" next)
-            (let ((beg (point)))
-              (when (< beg next)
-                (push (list beg beg 'assistant) events)))))
-        ;; Empty prompt prefixes are supported by gptel too.  In that case
-        ;; ordinary untagged prose is the only available user boundary.
-        (when (and (null prompt)
-                   (null (get-text-property pos 'gptel)))
-          (save-excursion
-            (goto-char pos)
-            (skip-chars-forward " \t\n" next)
-            (when (and (< (point) next)
-                       ;; Prefixes are untagged too.  Index their starts so
-                       ;; each boundary need not rescan earlier turn events.
-                       (not (gethash (point) assistant-prefixes))
-                       (not (gptel-ui--excluded-p (point) (1+ (point))))
-                       (not (cl-some (lambda (ov) (overlay-get ov 'gptel-tool))
-                                     (overlays-at (point)))))
-              (push (list (point) (point) 'user) events))))
+      (let ((next (next-single-property-change pos 'gptel nil (point-max)))
+            (role (get-text-property pos 'gptel)))
+        (when (memq role '(nil response))
+          (goto-char pos)
+          (skip-chars-forward " \t\n" next)
+          (when (< (point) next)
+            (cond
+             ((eq role 'response)
+              (push (list (point) (point) 'assistant) events))
+             ;; After an abort gptel leaves the next prompt unprefixed.
+             ;; Untagged prose can follow a partial answer or ignored
+             ;; reasoning.  Skip separators, native wrappers and prefixes.
+             ((and (or (null prompt)
+                       (and (> pos (point-min))
+                            (memq (get-text-property (1- pos) 'gptel) '(response ignore))))
+                   (not (gethash (point) prefix-starts))
+                   (not (gptel-ui--excluded-p (point) (1+ (point))))
+                   (not (cl-some (lambda (ov) (overlay-get ov 'gptel-tool))
+                                 (overlays-at (point)))))
+              (push (list (point) (point) 'user) events)))))
         (setq pos next)))
     (setq events
           (sort events (lambda (a b)
@@ -394,8 +450,7 @@ PREFIX means an existing prefix is replaced, otherwise insert a caption."
           (when (and (eq kind 'user-prefix) (not (car rest)))
             (overlay-put (car gptel-ui--overlays) 'after-string "\n\n")))
          (assistant-active
-          ;; A literal repeated prefix is presentation noise as well.  Hide
-          ;; only that prefix; keep every byte and role property in the buffer.
+          ;; Hide the native prefix on an assistant continuation.
           (when (eq kind 'assistant-prefix)
             (gptel-ui--overlay
              beg (if (and (car rest) (< end (point-max))) (1+ end) end)
@@ -782,10 +837,13 @@ Only changed approval intervals in that buffer need a coalesced refresh."
   (gptel-ui--watch-approvals))
 
 (defun gptel-ui--restore-header-status ()
-  "Keep the latest native request status when restoring the original header."
-  (when (and gptel-ui--native-header
-             (eq header-line-format gptel-ui--installed-header))
-    (setf (nth 1 gptel-ui--native-header) (nth 1 header-line-format)))
+  "Restore native status only while the view still owns the header."
+  (when gptel-ui--native-header
+    (if (eq header-line-format gptel-ui--installed-header)
+        (setf (nth 1 gptel-ui--native-header) (nth 1 header-line-format))
+      ;; Disabling gptel first restores its pre-chat header.  Don't put
+      ;; the saved native header back over it when the view shuts down.
+      (setq gptel-ui--saved (assq-delete-all 'header-line-format gptel-ui--saved))))
   (setq gptel-ui--native-header nil gptel-ui--installed-header nil))
 
 (defun gptel-ui--margins ()
@@ -1238,11 +1296,7 @@ Use `gptel-ui-toggle-source' to view or edit the raw source."
   (if (bound-and-true-p gptel-mode)
       (unless (and (buffer-base-buffer) (bound-and-true-p gptel-inline--context))
         (gptel-ui-mode 1))
-    (when gptel-ui-mode
-      ;; gptel has already restored its pre-chat header before this hook.
-      (let ((header header-line-format))
-        (gptel-ui-mode -1)
-        (setq header-line-format header)))))
+    (when gptel-ui-mode (gptel-ui-mode -1))))
 
 ;;;###autoload
 (define-minor-mode gptel-ui-global-mode

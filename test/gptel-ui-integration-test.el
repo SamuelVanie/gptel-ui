@@ -1,9 +1,9 @@
 ;;; gptel-ui-integration-test.el --- Native gptel integration -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; Run separately with real gptel and markdown-mode on load-path.  These tests
+;; Run separately with real gptel and optionally markdown-mode.  These tests
 ;; exercise native chat rendering, commands and pending tool controls.
-;; The streaming test uses an in-process mock transport.
+;; Streaming tests use an in-process mock transport.
 
 ;;; Code:
 
@@ -11,21 +11,30 @@
 (require 'ert-x)
 (require 'cl-lib)
 (require 'org)
-(require 'markdown-mode)
 (require 'gptel)
 (require 'gptel-ui)
+
+(defconst gptel-ui-integration-test--plain-mode
+  (if (require 'markdown-mode nil t) 'markdown-mode 'text-mode)
+  "Non-Org mode for tests that only need one chat.")
+
+(defconst gptel-ui-integration-test--modes
+  (if (featurep 'markdown-mode) '(text-mode org-mode markdown-mode)
+    '(text-mode org-mode))
+  "Chat modes available for native integration coverage.")
 
 (defmacro gptel-ui-integration-test--chat (mode &rest body)
   "Run BODY in an isolated native gptel chat using major MODE."
   (declare (indent 1))
   `(let ((gptel-mode-hook nil)
          (gptel-ui-global-mode nil)
-         (gptel-use-header-line t))
+         (gptel-use-header-line t)
+         (no-transport (lambda (&rest _) (ert-fail "Unexpected network transport"))))
      (with-temp-buffer
        (funcall ,mode)
        (setq-local header-line-format "Original header")
-       (cl-letf (((symbol-function 'gptel-request)
-                  (lambda (&rest _) (ert-fail "Unexpected model request"))))
+       (cl-letf (((symbol-function 'gptel-curl-get-response) no-transport)
+                 ((symbol-function 'gptel--url-get-response) no-transport))
          (unwind-protect
              (progn (gptel-mode 1) ,@body)
            (when gptel-ui-mode (gptel-ui-mode -1))
@@ -40,7 +49,7 @@
   (should (featurep 'gptel)))
 
 (ert-deftest gptel-ui-integration-native-header-status-survives ()
-  (dolist (mode '(org-mode markdown-mode))
+  (dolist (mode gptel-ui-integration-test--modes)
     (gptel-ui-integration-test--chat mode
       (let ((native header-line-format))
         (should (consp native))
@@ -78,7 +87,7 @@
          (other (generate-new-buffer " *ui-other*")))
     (unwind-protect
         (with-current-buffer chat
-          (markdown-mode)
+          (funcall gptel-ui-integration-test--plain-mode)
           (gptel-mode 1)
           (gptel-ui-mode 1)
           (let ((local-status (nth 1 header-line-format)))
@@ -183,7 +192,7 @@
           (gptel-ui-global-mode 1)
           (should (buffer-local-value 'gptel-ui-mode existing))
           (with-current-buffer future
-            (markdown-mode)
+            (funcall gptel-ui-integration-test--plain-mode)
             (setq-local header-line-format "Future original")
             (gptel-mode 1)
             (should gptel-ui-mode)
@@ -234,7 +243,7 @@
                        (if global-first "before" "after")))
       (let ((gptel-mode-hook '(gptel-highlight-mode))
             (gptel-ui-global-mode nil)
-            (gptel-default-mode 'markdown-mode)
+            (gptel-default-mode gptel-ui-integration-test--plain-mode)
             (gptel-backend (gptel--make-backend :name "Fixture" :models '(fixture)))
             (gptel-model 'fixture)
             (gptel-use-header-line t)
@@ -279,7 +288,7 @@
           (when (get-buffer chat-name) (kill-buffer chat-name)))))))
 
 (ert-deftest gptel-ui-integration-native-tool-folds-remain-operable ()
-  (dolist (mode '(org-mode markdown-mode))
+  (dolist (mode gptel-ui-integration-test--modes)
     (gptel-ui-integration-test--chat mode
       (insert "| Public |\n| --- |\n| visible |\n\n")
       (insert (if (eq mode 'org-mode)
@@ -311,7 +320,7 @@
           (should (equal-including-properties source (buffer-string))))))))
 
 (ert-deftest gptel-ui-integration-table-editor-preserves-roles-and-undo ()
-  (dolist (mode '(org-mode markdown-mode))
+  (dolist (mode gptel-ui-integration-test--modes)
     (gptel-ui-integration-test--chat mode
       (save-window-excursion
         (switch-to-buffer (current-buffer))
@@ -368,7 +377,7 @@
               (kill-buffer editor))))))))
 
 (ert-deftest gptel-ui-integration-native-approval-controls-survive ()
-  (dolist (mode '(org-mode markdown-mode))
+  (dolist (mode gptel-ui-integration-test--modes)
     (gptel-ui-integration-test--chat mode
       (insert (propertize "Inspecting the project.\n\n" 'gptel 'response))
       (let* ((tool (gptel-make-tool
@@ -418,8 +427,8 @@
         (set-marker position nil)))))
 
 (ert-deftest gptel-ui-integration-native-zero-width-preview-preserves-controls ()
-  (dolist (case '((org-mode . "C-c C-c") (org-mode . "C-c C-k")
-                 (markdown-mode . "C-c C-c") (markdown-mode . "C-c C-k")))
+  (dolist (case (cl-loop for mode in gptel-ui-integration-test--modes
+                         append (list (cons mode "C-c C-c") (cons mode "C-c C-k"))))
     (gptel-ui-integration-test--chat (car case)
       (setq-local gptel-ui-refresh-delay 0.01)
       (insert "Fetch the URL.\n\n")
@@ -470,7 +479,7 @@
         (set-marker position nil)))))
 
 (ert-deftest gptel-ui-integration-copy-response-into-user-draft ()
-  (dolist (mode '(org-mode markdown-mode))
+  (dolist (mode gptel-ui-integration-test--modes)
     (gptel-ui-integration-test--chat mode
       (setq-local gptel-prompt-prefix-alist (list (cons mode "@user\n"))
                   gptel-response-prefix-alist (list (cons mode "@assistant\n")))
@@ -493,7 +502,7 @@
             (should-not (text-property-not-all draft (point-max) 'gptel nil))))))))
 
 (ert-deftest gptel-ui-integration-clones-restore-independent-native-headers ()
-  (dolist (mode '(org-mode markdown-mode))
+  (dolist (mode gptel-ui-integration-test--modes)
     (gptel-ui-integration-test--chat mode
       (insert (propertize "A native response.\n" 'gptel 'response))
       (let ((gptel-highlight-methods '(face)))
@@ -607,7 +616,7 @@
           (dolist (buffer children)
             (with-current-buffer buffer
               ;; Bounded subagent buffers need not have gptel-mode or UI mode.
-              (markdown-mode)
+              (funcall gptel-ui-integration-test--plain-mode)
               (insert (propertize "Inspecting the project.\n\n" 'gptel 'response))
               (let* ((tool (gptel-make-tool
                             :name "UIIntegrationDecision"
@@ -770,7 +779,7 @@
    "C-c C-a" #'gptel-agent-allow-outside-access))
 
 (ert-deftest gptel-ui-integration-native-tool-result-nested-fences ()
-  (dolist (mode '(markdown-mode org-mode))
+  (dolist (mode gptel-ui-integration-test--modes)
     (gptel-ui-integration-test--chat mode
       (let* ((gptel-include-tool-results t)
              (tool (gptel-make-tool :name "UIIntegrationRead"
@@ -804,6 +813,7 @@
             (gptel-ui-mode 1)
             (should (equal gptel-ui--excluded (list (cons tool-beg tool-end))))
             (should (= 1 (length gptel-ui--tool-starts)))
+            (should (equal gptel-ui--turns (list tool-beg)))
             (should-not (gptel-ui--excluded-p answer (point-max)))
             (should-not (cl-some (lambda (ov) (eq (overlay-get ov 'face) 'gptel-ui-code))
                                 gptel-ui--overlays))
@@ -822,7 +832,7 @@
 (ert-deftest gptel-ui-integration-consecutive-tool-results-before-assistant ()
   (dolist (prefix '("[Result](https://example.com/result)\n"
                     "````text\n```\n[Literal](https://example.com/literal)\n````\n"))
-    (gptel-ui-integration-test--chat #'markdown-mode
+    (gptel-ui-integration-test--chat gptel-ui-integration-test--plain-mode
       (let* ((gptel-include-tool-results t)
              (tool (gptel-make-tool :name "UIIntegrationRead"
                                     :description "Read a fixture"
@@ -855,56 +865,165 @@
                                          (eq (overlay-get ov 'face) 'gptel-ui-heading)))
                         gptel-ui--overlays))))))))
 
-(ert-deftest gptel-ui-integration-navigate-after-aborted-stream ()
+(defun gptel-ui-integration-test--stream (chunk &optional abort)
+  "Send the current draft and stream CHUNK through native gptel.
+If ABORT is non-nil, stop after this chunk.  Return the response start."
   (require 'gptel-openai)
-  (with-temp-buffer
-    (markdown-mode)
-    (gptel-mode 1)
-    (let* ((gptel--known-backends nil)
-           (gptel-backend (gptel-make-openai "UI fixture" :key "unused" :stream t))
-           (gptel-model 'gpt-4o)
-           (gptel-stream t)
-           (gptel-use-curl t)
-           (gptel-prompt-transform-functions nil)
-           (gptel--request-alist nil)
-           (gptel-prompt-prefix-alist '((markdown-mode . "### ")))
-           (gptel-response-prefix-alist '((markdown-mode . "")))
-           machine)
-      ;; Capture the request at the transport boundary.  The stream callback,
-      ;; abort command, role properties and follow-up prompt are all native.
-      (cl-letf (((symbol-function 'gptel-curl-get-response)
-                 (lambda (fsm)
-                   (setq machine fsm)
-                   (plist-put (gptel-fsm-info fsm) :callback
-                              #'gptel-curl--stream-insert-response)
-                   (push (cons 'fixture (cons fsm #'ignore)) gptel--request-alist))))
-        (cl-flet ((send-chunk (text)
-                    (gptel-send)
-                    (gptel--fsm-transition machine)
-                    (let ((info (gptel-fsm-info machine)))
-                      (funcall (plist-get info :callback) text info))))
-          (insert (gptel-prompt-prefix-string) "Show an example.")
+  (let* ((gptel--known-backends nil)
+         (gptel-backend (gptel-make-openai "UI fixture" :key "unused" :stream t))
+         (gptel-model 'gpt-4o)
+         (gptel-stream t)
+         (gptel-use-curl t)
+         (gptel-prompt-transform-functions nil)
+         (gptel--request-alist nil))
+    ;; Only replace the transport.  Let gptel construct the prompt, insert
+    ;; and tag the response, and run its usual completion or abort hooks.
+    (cl-letf (((symbol-function 'gptel-curl-get-response)
+               (lambda (fsm)
+                 (let ((info (gptel-fsm-info fsm)))
+                   (plist-put info :callback #'gptel-curl--stream-insert-response)
+                   (when (derived-mode-p 'org-mode)
+                     (plist-put info :transformer
+                                (gptel--stream-convert-markdown->org
+                                 (plist-get info :position)))))
+                 (push (cons 'fixture (cons fsm #'ignore)) gptel--request-alist))))
+      (gptel-send)
+      (let* ((fsm (cadar gptel--request-alist))
+             (info (gptel-fsm-info fsm))
+             ;; gptel puts role properties on the supplied strings in place.
+             (data (if (stringp chunk) (copy-sequence chunk)
+                     (cons (car chunk) (copy-sequence (cdr chunk))))))
+        (should (eq (gptel-fsm-state fsm) 'WAIT))
+        (gptel--fsm-transition fsm)
+        (funcall (plist-get info :callback) data info)
+        (gptel-ui-refresh)
+        (if abort (gptel-abort (current-buffer)) (gptel--fsm-transition fsm))
+        (should (eq (gptel-fsm-state fsm) (if abort 'ABRT 'DONE)))
+        (gptel-ui-refresh)
+        (marker-position (plist-get info :position))))))
+
+(ert-deftest gptel-ui-integration-navigate-after-aborted-stream ()
+  (dolist (mode gptel-ui-integration-test--modes)
+    (gptel-ui-integration-test--chat mode
+      (insert (gptel-prompt-prefix-string) "Show an example.")
+      (gptel-ui-mode 1)
+      (gptel-ui-integration-test--stream "```elisp\n(+ 1" t)
+      (goto-char (point-max))
+      (insert "\n")
+      (let ((follow-up (point)))
+        (insert (gptel-prompt-prefix-string) "Show the docs.")
+        (gptel-ui-integration-test--stream "[Manual](https://example.org/manual)")
+        (goto-char (point-min))
+        (search-forward "(+ 1")
+        (call-interactively (key-binding (kbd "C-c C-n")))
+        (should (= (point) follow-up))
+        (call-interactively (key-binding (kbd "C-c C-n")))
+        (should (equal (get-char-property (point) 'gptel-ui-link)
+                       "https://example.org/manual"))
+        (call-interactively (key-binding (kbd "C-c C-p")))
+        (should (= (point) follow-up))))))
+
+(ert-deftest gptel-ui-integration-aborted-reasoning-stops-at-next-prompt ()
+  (dolist (mode gptel-ui-integration-test--modes)
+    (dolist (gptel-include-reasoning '(ignore t))
+      (dolist (prefixed '(t nil))
+        (ert-info ((format "%S, reasoning %S, prompt prefix %S"
+                           mode gptel-include-reasoning prefixed))
+          (gptel-ui-integration-test--chat mode
+            (insert (gptel-prompt-prefix-string) "Explain.")
+            (gptel-ui-mode 1)
+            (gptel-ui-integration-test--stream
+             '(reasoning . "Checking https://example.org/private") t)
+            (goto-char (point-max))
+            (insert "\n\n")
+            (let ((prompt (point)))
+              (when prefixed (insert (gptel-prompt-prefix-string)))
+              (insert-and-inherit "Show the docs.")
+              (let ((answer (gptel-ui-integration-test--stream
+                             (concat "[Manual](https://example.org/manual)\n\n"
+                                     "| A | B |\n| --- | --- |\n| 1 | 2 |\n")))
+                    (source (buffer-string)))
+                (goto-char (point-min))
+                (search-forward "Checking")
+                (should (eq (get-text-property (point) 'gptel)
+                            (if (eq gptel-include-reasoning t) 'response 'ignore)))
+                (should (gptel-ui--excluded-p (point) (1+ (point))))
+                (should-not (gptel-ui--excluded-p prompt (1+ answer)))
+                (gptel-ui-next-turn)
+                (should (= (point) prompt))
+                (gptel-ui-next-turn)
+                (should (= (point) answer))
+                (should (equal (get-char-property answer 'gptel-ui-link)
+                               "https://example.org/manual"))
+                (search-forward "| 1 |")
+                (should (get-char-property (1- (point)) 'gptel-ui-table))
+                (goto-char answer)
+                (gptel-ui-previous-turn)
+                (should (= (point) prompt))
+                (gptel-ui-refresh)
+                (should (equal-including-properties source (buffer-string)))))))))))
+
+(ert-deftest gptel-ui-integration-unprefixed-follow-up-after-abort ()
+  (dolist (mode gptel-ui-integration-test--modes)
+    (dolist (prefix '("" "Assistant: " "@assistant\n"))
+      (ert-info ((format "%S with response prefix %S" mode prefix))
+        (gptel-ui-integration-test--chat mode
+          (setq-local gptel-response-prefix-alist (list (cons mode prefix)))
+          (insert (gptel-prompt-prefix-string) "Start.")
           (gptel-ui-mode 1)
-          (send-chunk "```elisp\n(+ 1")
-          (gptel-abort (current-buffer))
-          (should (eq (gptel-fsm-state machine) 'ABRT))
-          (goto-char (point-max))
-          (insert "\n")
-          (let ((follow-up (point)))
-            (insert (gptel-prompt-prefix-string) "Show the docs.")
-            (send-chunk "[Manual](https://example.org/manual)")
-            (gptel--fsm-transition machine)
-            (should (eq (gptel-fsm-state machine) 'DONE))
-            (gptel-ui-refresh)
-            (goto-char (point-min))
-            (search-forward "(+ 1")
-            (call-interactively (key-binding (kbd "C-c C-n")))
-            (should (= (point) follow-up))
-            (call-interactively (key-binding (kbd "C-c C-n")))
-            (should (equal (get-char-property (point) 'gptel-ui-link)
-                           "https://example.org/manual"))
-            (call-interactively (key-binding (kbd "C-c C-p")))
-            (should (= (point) follow-up))))))))
+          (let* ((partial (gptel-ui-integration-test--stream "Partial answer." t))
+                 (follow-up (point-max)))
+            ;; The stream leaves a newline.  No prompt prefix is inserted.
+            (goto-char follow-up)
+            (should (bolp))
+            (insert-and-inherit "Try again.")
+            (should-not (get-text-property follow-up 'gptel))
+            (let* ((answer (gptel-ui-integration-test--stream "Final answer."))
+                   (speaker (- answer (length prefix)))
+                   (draft (+ answer (length "Final answer.") (length gptel-response-separator))))
+              (should (equal gptel-ui--turns
+                             (list (point-min) (- partial (length prefix))
+                                   follow-up speaker draft)))
+              (should (string-match-p "YOU" (get-char-property follow-up 'before-string)))
+              (should (string-match-p "ASSISTANT"
+                                      (get-char-property speaker
+                                                         (if (string-empty-p prefix)
+                                                             'before-string 'display))))
+              (goto-char partial)
+              (call-interactively (key-binding (kbd "C-c C-n")))
+              (should (= (point) follow-up))
+              (call-interactively (key-binding (kbd "C-c C-n")))
+              (should (= (point) speaker))
+              (call-interactively (key-binding (kbd "C-c C-p")))
+              (should (= (point) follow-up)))))))))
+
+(ert-deftest gptel-ui-integration-dialogue-preserves-literal-assistant-prefixes ()
+  (dolist (mode gptel-ui-integration-test--modes)
+    (gptel-ui-integration-test--chat mode
+      (setq-local gptel-response-prefix-alist (list (cons mode "Assistant: ")))
+      (insert (gptel-prompt-prefix-string) "Continue this dialogue.\nAssistant: Hello.")
+      (gptel-ui-mode 1)
+      (let* ((question (buffer-string))
+             (reply "User: Who are you?\nAssistant: A friend.\nAssistant: How are you?")
+             (answer (gptel-ui-integration-test--stream reply))
+             (marker (- answer (length "Assistant: ")))
+             (end (+ answer (length reply)))
+             (source (buffer-substring (point-min) end))
+             (kill-ring nil)
+             (kill-ring-yank-pointer nil)
+             (interprogram-cut-function nil)
+             (interprogram-paste-function nil))
+        (should (get-char-property marker 'gptel-ui-copy-prefix))
+        (should (= 1 (cl-count-if (lambda (ov) (overlay-get ov 'gptel-ui-copy-prefix))
+                                  gptel-ui--overlays)))
+        (copy-region-as-kill (point-min) end)
+        (should (equal (car kill-ring) (concat question gptel-response-separator reply)))
+        (should-not (text-property-not-all 0 (length (car kill-ring)) 'gptel nil
+                                           (car kill-ring)))
+        (gptel-ui-toggle-source)
+        (should (equal-including-properties source (filter-buffer-substring (point-min) end)))
+        (gptel-ui-toggle-source)
+        (should (equal-including-properties source (filter-buffer-substring (point-min) end t)))))))
 
 (provide 'gptel-ui-integration-test)
 ;;; gptel-ui-integration-test.el ends here

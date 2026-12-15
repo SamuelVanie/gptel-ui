@@ -1,4 +1,4 @@
-;;; gptel-ui-roles-test.el --- Empty-prefix role boundaries -*- lexical-binding: t; -*-
+;;; gptel-ui-roles-test.el --- Speaker prefix and role boundaries -*- lexical-binding: t; -*-
 
 (require 'ert)
 (require 'cl-extra)
@@ -6,6 +6,102 @@
 
 (defvar gptel-prompt-prefix-alist)
 (defvar gptel-response-prefix-alist)
+(defvar gptel-mode)
+
+(ert-deftest gptel-ui-roles-unprefixed-follow-up-after-tool-continuations ()
+  (dolist (response '("" "Assistant: " "  @assistant\n"))
+    (ert-info ((format "Response prefix %S" response))
+      (with-temp-buffer
+        (text-mode)
+        (let ((gptel-prompt-prefix-alist '((text-mode . "User: ")))
+              (gptel-response-prefix-alist (list (cons major-mode response)))
+              turns continuation)
+          (push (point) turns)
+          (insert "User: Check this.\n\n")
+          (push (point) turns)
+          (insert response (propertize "Checking." 'gptel 'response)
+                  "\n\n#+begin_tool Read\n"
+                  (propertize "Result\n" 'gptel '(tool . "read-1"))
+                  "#+end_tool\n\n" response)
+          (setq continuation (point))
+          ;; Neither an untagged gap nor a repeated assistant marker
+          ;; starts a new user turn.
+          (insert (propertize "One." 'gptel 'response) "\n \t\n"
+                  (propertize "Two." 'gptel 'response) "\n\n" response
+                  (propertize "Partial." 'gptel 'response) "\n  ")
+          (push (point) turns)
+          (insert "Try again.\n\n")
+          (push (point) turns)
+          (insert response (propertize "Done." 'gptel 'response))
+          (unwind-protect
+              (progn
+                (gptel-ui-mode 1)
+                (should (equal gptel-ui--turns (nreverse turns)))
+                (should (equal gptel-ui--tool-response-starts (list continuation))))
+            (when gptel-ui-mode (gptel-ui-mode -1))))))))
+
+(ert-deftest gptel-ui-roles-dialogue-is-not-a-speaker-marker ()
+  (require 'org)
+  (dolist (mode '(text-mode org-mode))
+    (dolist (prefix '("Assistant: " "@assistant\n"))
+      (ert-info ((format "%S with %S" mode prefix))
+        (with-temp-buffer
+          (funcall mode)
+          (let* ((gptel-prompt-prefix-alist (list (cons mode "User: ")))
+                 (gptel-response-prefix-alist (list (cons mode prefix)))
+                 (question (concat "User: Continue this dialogue.\n" prefix "Hello.\n\n"))
+                 (reply (concat prefix "Hi!\nUser: Who are you?\n" prefix "A friend."))
+                 (marker (1+ (length question))))
+            (insert question prefix (propertize reply 'gptel 'response
+                                               'front-sticky '(gptel)))
+            (let ((source (buffer-string)))
+              (unwind-protect
+                  (progn
+                    (gptel-ui-mode 1)
+                    (should (equal gptel-ui--turns (list (point-min) marker)))
+                    (should (get-char-property marker 'gptel-ui-copy-prefix))
+                    (should-not (get-char-property (+ marker (length prefix)) 'display))
+                    (let ((copy (filter-buffer-substring (point-min) (point-max))))
+                      (should (equal copy (concat question reply)))
+                      (should-not (text-property-not-all 0 (length copy) 'gptel nil copy)))
+                    (should (equal-including-properties source (buffer-string)))
+                    (gptel-ui-toggle-source)
+                    (should (equal-including-properties
+                             source (filter-buffer-substring (point-min) (point-max))))
+                    (gptel-ui-toggle-source)
+                    (should (equal-including-properties
+                             source (filter-buffer-substring (point-min) (point-max) t)))
+                    (should (zerop (buffer-size))))
+                (when gptel-ui-mode (gptel-ui-mode -1))))))))))
+
+(ert-deftest gptel-ui-roles-prefix-at-start-of-untagged-draft-is-prose ()
+  (with-temp-buffer
+    (text-mode)
+    (let ((gptel-mode t)
+          (gptel-prompt-prefix-alist nil)
+          (gptel-response-prefix-alist '((text-mode . "Assistant: "))))
+      (insert "Assistant: Hello.\nAssistant: Goodbye.")
+      (unwind-protect
+          (progn
+            (gptel-ui-mode 1)
+            (should (equal gptel-ui--turns (list (point-min))))
+            (should-not (get-char-property (point-min) 'gptel-ui-copy-prefix))
+            (should (equal (buffer-string)
+                           (filter-buffer-substring (point-min) (point-max)))))
+        (when gptel-ui-mode (gptel-ui-mode -1))))))
+
+(ert-deftest gptel-ui-roles-copy-keeps-response-leading-newline ()
+  (dolist (spacing '("" "  "))
+    (with-temp-buffer
+      (text-mode)
+      (let ((gptel-response-prefix-alist '((text-mode . "Assistant: "))))
+        (insert "Assistant: " spacing (propertize "\nAssistant: Hello." 'gptel 'response))
+        (unwind-protect
+            (progn
+              (gptel-ui-mode 1)
+              (should (equal (filter-buffer-substring (point-min) (point-max))
+                             (concat spacing "\nAssistant: Hello."))))
+          (when gptel-ui-mode (gptel-ui-mode -1)))))))
 
 (ert-deftest gptel-ui-roles-empty-prefix-preserves-turns-and-tool-continuations ()
   (dolist (prompt '(nil ""))
