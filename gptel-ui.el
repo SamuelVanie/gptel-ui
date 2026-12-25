@@ -393,7 +393,8 @@ PREFIX means an existing prefix is replaced, otherwise insert a caption."
                    (substring (match-string 0 response) 1)
                  gptel-ui-assistant-name))
          (prefix-starts (make-hash-table :test #'eql))
-         (pos (point-min)) events assistant-active tool-pending)
+         (pos (point-min)) (implicit-prompt-end (point-min))
+         events assistant-active tool-pending)
     ;; Gather boundaries first, then read them in transcript order.  A tool
     ;; result interrupts the response text property, not the speaker's turn.
     (dolist (spec (list (cons prompt nil) (cons response t)))
@@ -414,8 +415,10 @@ PREFIX means an existing prefix is replaced, otherwise insert a caption."
     (dolist (beg gptel-ui--tool-starts)
       (push (list beg beg 'tool) events))
     (while (< pos (point-max))
-      (let ((next (next-single-property-change pos 'gptel nil (point-max)))
-            (role (get-text-property pos 'gptel)))
+      (let* ((next (next-single-property-change pos 'gptel nil (point-max)))
+             (role (get-text-property pos 'gptel))
+             (after-reply (and (null role) (> pos (point-min))
+                               (memq (get-text-property (1- pos) 'gptel) '(response ignore)))))
         (when (memq role '(nil response))
           (goto-char pos)
           (skip-chars-forward " \t\n" next)
@@ -424,16 +427,15 @@ PREFIX means an existing prefix is replaced, otherwise insert a caption."
              ((eq role 'response)
               (push (list (point) (point) 'assistant) events))
              ;; After an abort gptel leaves the next prompt unprefixed.
-             ;; Untagged prose can follow a partial answer or ignored
-             ;; reasoning.  Skip separators, native wrappers and prefixes.
-             ((and (or (null prompt)
-                       (and (> pos (point-min))
-                            (memq (get-text-property (1- pos) 'gptel) '(response ignore))))
+             ;; A pasted code panel can start that turn.  Only its opening
+             ;; qualifies, never its contents or a native tool wrapper.
+             ((and (or (null prompt) after-reply)
                    (not (gethash (point) prefix-starts))
-                   (not (gptel-ui--excluded-p (point) (1+ (point))))
+                   (or (not (gptel-ui--excluded-p (point) (1+ (point))))
+                       (and after-reply (get-char-property (point) 'gptel-ui-code-opening)))
                    (not (cl-some (lambda (ov) (overlay-get ov 'gptel-tool))
                                  (overlays-at (point)))))
-              (push (list (point) (point) 'user) events)))))
+              (push (list (point) next 'user) events)))))
         (setq pos next)))
     (setq events
           (sort events (lambda (a b)
@@ -444,7 +446,13 @@ PREFIX means an existing prefix is replaced, otherwise insert a caption."
     (dolist (event events)
       (pcase-let ((`(,beg ,end ,kind . ,rest) event))
         (cond
+         ;; A heading inside the same untagged prompt can look exactly
+         ;; like gptel's default Markdown or Org prompt prefix.
+         ((and (eq kind 'user-prefix) (< beg implicit-prompt-end)
+               (string-match-p "\\`\\(?:#+\\|\\*+\\) +\\'" prompt))
+          nil)
          ((memq kind '(user-prefix user))
+          (when (eq kind 'user) (setq implicit-prompt-end end))
           (setq assistant-active nil tool-pending nil)
           (gptel-ui--speaker beg end "You" nil (eq kind 'user-prefix))
           (when (and (eq kind 'user-prefix) (not (car rest)))

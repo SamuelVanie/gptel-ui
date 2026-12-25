@@ -40,6 +40,31 @@
                 (should (equal gptel-ui--tool-response-starts (list continuation))))
             (when gptel-ui-mode (gptel-ui-mode -1))))))))
 
+(ert-deftest gptel-ui-roles-code-first-follow-up-keeps-headings-in-one-turn ()
+  (dolist (prompt '("### " "*** " ""))
+    (ert-info ((format "Prompt %S" prompt))
+      (with-temp-buffer
+        (text-mode)
+        (let ((gptel-prompt-prefix-alist (list (cons major-mode prompt)))
+              (gptel-response-prefix-alist '((text-mode . "@assistant\n")))
+              turns)
+          (push (point) turns)
+          (insert "@assistant\n" (propertize "Partial" 'gptel 'response) "\n\n  ")
+          (push (point) turns)
+          (insert "~~~text\n" prompt "Literal\n@assistant\n~~~\n\n"
+                  prompt "Details\nWhat does this mean?\n\n")
+          (push (point) turns)
+          (insert "@assistant\n" (propertize (concat "Answer\n" prompt "Summary")
+                                             'gptel 'response))
+          (let ((source (buffer-string)))
+            (unwind-protect
+                (progn
+                  (gptel-ui-mode 1)
+                  (gptel-ui-refresh)
+                  (should (equal gptel-ui--turns (nreverse turns)))
+                  (should (equal-including-properties source (buffer-string))))
+              (when gptel-ui-mode (gptel-ui-mode -1)))))))))
+
 (ert-deftest gptel-ui-roles-dialogue-is-not-a-speaker-marker ()
   (require 'org)
   (dolist (mode '(text-mode org-mode))

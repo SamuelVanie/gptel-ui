@@ -997,6 +997,31 @@ If ABORT is non-nil, stop after this chunk.  Return the response start."
               (call-interactively (key-binding (kbd "C-c C-p")))
               (should (= (point) follow-up)))))))))
 
+(ert-deftest gptel-ui-integration-code-first-follow-up-after-abort ()
+  (dolist (mode gptel-ui-integration-test--modes)
+    (dolist (block '("```text\n### Literal\n*** Literal\n```"
+                     "#+begin_src text\n### Literal\n*** Literal\n#+end_src"))
+      (ert-info ((format "%S with %S" mode block))
+        (gptel-ui-integration-test--chat mode
+          (insert (gptel-prompt-prefix-string) "Start.")
+          (gptel-ui-mode 1)
+          (let* ((partial (gptel-ui-integration-test--stream "Partial answer." t))
+                 (follow-up (point-max)))
+            (goto-char follow-up)
+            (insert-and-inherit block "\nWhat does this do?")
+            (let* ((answer (gptel-ui-integration-test--stream "Final answer."))
+                   (draft (+ answer (length "Final answer.") (length gptel-response-separator))))
+              (should (equal gptel-ui--turns (list (point-min) partial follow-up answer draft)))
+              (should (get-char-property follow-up 'gptel-ui-code-opening))
+              (should (string-match-p "YOU" (get-char-property follow-up 'before-string)))
+              (goto-char partial)
+              (gptel-ui-next-turn)
+              (should (= (point) follow-up))
+              (gptel-ui-next-turn)
+              (should (= (point) answer))
+              (gptel-ui-previous-turn)
+              (should (= (point) follow-up)))))))))
+
 (ert-deftest gptel-ui-integration-dialogue-preserves-literal-assistant-prefixes ()
   (dolist (mode gptel-ui-integration-test--modes)
     (gptel-ui-integration-test--chat mode
