@@ -206,7 +206,10 @@ No tool is run by moving."
     (let ((switch-to-buffer-obey-display-actions nil))
       (switch-to-buffer (overlay-buffer target) nil t))
     (let ((destination (gptel-ui-tools--approval-position target)))
-      (unless (<= (point-min) destination (point-max)) (widen))
+      ;; Native actions delete every preview from the first prompt to the
+      ;; dispatch end.  The preceding response can stay outside narrowing.
+      (unless (<= (point-min) destination (overlay-end target) (point-max))
+        (widen))
       (goto-char destination))
     ;; Hidden worker buffers need not run either gptel or Atelier mode.
     ;; Keep cycling available there without changing their modes or keymaps.

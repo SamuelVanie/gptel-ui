@@ -426,6 +426,39 @@
           (should (eq (key-binding (kbd "C-c C-c")) #'gptel--accept-tool-calls)))
         (set-marker position nil)))))
 
+(ert-deftest gptel-ui-integration-accept-narrowed-multi-tool-approval ()
+  (save-window-excursion
+    (gptel-ui-integration-test--chat 'text-mode
+      (switch-to-buffer (current-buffer))
+      (insert (propertize "Checking both items.\n\n" 'gptel 'response))
+      (gptel-ui-mode 1)
+      (let* ((gptel--known-tools nil)
+             (source (buffer-string))
+             (tool (gptel-make-tool
+                    :name "UIEcho" :description "Return a fixture value"
+                    :function #'identity
+                    :args '((:name "value" :type string :description "Value"))))
+             (info (list :position (point-marker)
+                         :backend (gptel--make-backend :name "UI integration")))
+             results
+             (record (lambda (value) (push value results)))
+             (prompt (gptel--display-tool-calls
+                      (list (list tool '(:value "first") record)
+                            (list tool '(:value "second") record)) info))
+             (start (overlay-start prompt)))
+        (goto-char start)
+        (forward-line 1)
+        (should (< (point) (overlay-end prompt)))
+        (narrow-to-region start (point))
+        (execute-kbd-macro (kbd "C-c ]"))
+        (should (= (point) start))
+        (should-not results)
+        (should (eq (key-binding (kbd "C-c C-c")) #'gptel--accept-tool-calls))
+        (execute-kbd-macro (kbd "C-c C-c"))
+        (should (equal (nreverse results) '("first" "second")))
+        (should-not (gptel-ui-tools-pending-approvals))
+        (should (equal-including-properties source (buffer-string)))))))
+
 (ert-deftest gptel-ui-integration-native-zero-width-preview-preserves-controls ()
   (dolist (case (cl-loop for mode in gptel-ui-integration-test--modes
                          append (list (cons mode "C-c C-c") (cons mode "C-c C-k"))))
