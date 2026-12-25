@@ -41,7 +41,7 @@ INCOMPLETE omits the closing fence."
         (should header)
         (should (overlay-get header 'gptel-ui-block-opening))
         (should (string-match-p "TOOL  ·  Bash.*pwd" (overlay-get header 'display)))
-        (should-not (string-match-p "success\|complete\|passed" (overlay-get header 'display)))
+        (should-not (string-match-p "success\\|complete\\|passed" (overlay-get header 'display)))
         (should (cl-some (lambda (ov) (string-match-p "INPUT\npwd"
                                                      (or (overlay-get ov 'display) ""))) overlays))
         (should (cl-some (lambda (ov) (equal (substring-no-properties
@@ -124,6 +124,25 @@ INCOMPLETE omits the closing fence."
       (should (equal (plist-get (car metadata) :name) "Bash"))
       (should (string-match-p "must not run"
                               (gptel-ui-tools--input (plist-get (car metadata) :args)))))))
+
+(ert-deftest gptel-ui-tools-serialized-strings-stay-plain-in-the-view ()
+  (with-temp-buffer
+    (insert "#+begin_tool Tool\n")
+    (let ((body (point))
+          (name (propertize "Fixture" 'keymap (make-sparse-keymap)))
+          (arg (propertize "Actual" 'display "Replacement" 'invisible t)))
+      (insert (propertize (prin1-to-string (list :name name :args (list arg)))
+                          'gptel '(tool . "call-1")) "\n\nResult\n")
+      (let ((close (point)))
+        (insert "#+end_tool")
+        (let* ((decorations (gptel-ui-tools-render-block
+                             1 (1- body) body close (point) "Tool"))
+               (displays (mapcar (lambda (ov) (overlay-get ov 'display)) decorations)))
+          (should (string-search "Fixture   Actual" (car displays)))
+          (should (member "INPUT\nActual" displays))
+          (dolist (display (delq nil displays))
+            (dolist (property '(keymap display invisible))
+              (should-not (text-property-not-all 0 (length display) property nil display)))))))))
 
 (ert-deftest gptel-ui-tools-do-not-hide-headers-with-default-invisibility ()
   (with-temp-buffer

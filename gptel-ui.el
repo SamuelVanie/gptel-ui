@@ -6,7 +6,7 @@
 
 ;;; Commentary:
 
-;; Optional presentation for ordinary gptel chats, in Org or Markdown.
+;; Optional presentation for gptel chats in plain text, Org, or Markdown.
 ;; Enable `gptel-ui-global-mode' to dress existing and future chats.
 ;; All decorations are overlays: transcripts, role properties, and undo remain
 ;; untouched.  C-c C-v toggles source, C-c C-n / C-c C-p move between turns.
@@ -85,7 +85,6 @@ after changing this option."
   "Pending tool approvals in the conversation header." :group 'gptel-ui)
 
 (defvar gptel-mode)
-(defvar gptel-model)
 (defvar gptel-use-header-line)
 (defvar gptel--request-alist)
 (defvar gptel--fsm-last)
@@ -172,21 +171,20 @@ after changing this option."
         gptel-ui--indexed-ranges nil
         gptel-ui--range-index []))
 
+(defun gptel-ui--sort-ranges (ranges)
+  "Sort RANGES in place by start position, then by end position."
+  (sort ranges (lambda (a b)
+                 (if (= (car a) (car b))
+                     (< (cdr a) (cdr b))
+                   (< (car a) (car b))))))
+
 (defun gptel-ui--excluded-p (beg end)
   "Find an excluded range overlapping BEG through END in logarithmic time."
   (unless (eq gptel-ui--indexed-ranges gptel-ui--excluded)
     (setq gptel-ui--indexed-ranges gptel-ui--excluded
           gptel-ui--range-index
-          (vconcat (sort (copy-sequence gptel-ui--excluded)
-                         (lambda (a b) (< (car a) (car b)))))))
-  (let ((lo 0) (hi (length gptel-ui--range-index)))
-    (while (< lo hi)
-      (let ((mid (/ (+ lo hi) 2)))
-        (if (<= (cdr (aref gptel-ui--range-index mid)) beg)
-            (setq lo (1+ mid))
-          (setq hi mid))))
-    (and (< lo (length gptel-ui--range-index))
-         (< (car (aref gptel-ui--range-index lo)) end))))
+          (vconcat (gptel-ui--sort-ranges (copy-sequence gptel-ui--excluded)))))
+  (gptel-ui-links--overlap-p beg end gptel-ui--range-index))
 
 (defun gptel-ui--skip-p (beg end)
   "Whether BEG through END overlaps code or native tool content."
@@ -340,13 +338,16 @@ After an abort CLOSE-BEG is nil and END stops before the next prompt."
 
 (defun gptel-ui--speaker (beg end label assistant &optional prefix)
   "Label a turn at BEG through END with LABEL and ASSISTANT role.
-PREFIX means an existing prefix is replaced, otherwise insert a caption."
+Replace the existing PREFIX string when present, otherwise insert a caption."
   (let* ((face (if assistant 'gptel-ui-assistant 'gptel-ui-user))
          (caption (propertize (concat (if assistant "●  " "○  ") (upcase label))
                               'face face)))
-    (push beg gptel-ui--turns)
+    ;; Events arrive in source order.  Multiple events can share a position.
+    (unless (eql beg (car gptel-ui--turns))
+      (push beg gptel-ui--turns))
     (if prefix
         (gptel-ui--overlay beg end 'display caption 'priority 30
+                           'after-string (unless (string-suffix-p "\n" prefix) "\n\n")
                            'gptel-ui-copy-prefix assistant
                            'gptel-ui-copy-newline
                            (and (eq (char-after end) ?\n)
@@ -410,8 +411,8 @@ PREFIX means an existing prefix is replaced, otherwise insert a caption."
                         (and (cdr spec) (not (gptel-ui--assistant-prefix-p beg after))))
               ;; The prose scan below skips indentation before its lookup.
               (puthash (+ beg (string-match-p "[^ \t\n]" (car spec))) t prefix-starts)
-              (push (list beg end (if (cdr spec) 'assistant-prefix 'user-prefix)
-                          (string-suffix-p "\n" (car spec))) events))))))
+              (push (list beg end (if (cdr spec) 'assistant-prefix 'user-prefix))
+                    events))))))
     (dolist (beg gptel-ui--tool-starts)
       (push (list beg beg 'tool) events))
     (while (< pos (point-max))
@@ -444,7 +445,7 @@ PREFIX means an existing prefix is replaced, otherwise insert a caption."
                                   (not (memq (nth 2 b) '(user-prefix assistant-prefix))))
                            (< (car a) (car b))))))
     (dolist (event events)
-      (pcase-let ((`(,beg ,end ,kind . ,rest) event))
+      (pcase-let ((`(,beg ,end ,kind) event))
         (cond
          ;; A heading inside the same untagged prompt can look exactly
          ;; like gptel's default Markdown or Org prompt prefix.
@@ -454,25 +455,22 @@ PREFIX means an existing prefix is replaced, otherwise insert a caption."
          ((memq kind '(user-prefix user))
           (when (eq kind 'user) (setq implicit-prompt-end end))
           (setq assistant-active nil tool-pending nil)
-          (gptel-ui--speaker beg end "You" nil (eq kind 'user-prefix))
-          (when (and (eq kind 'user-prefix) (not (car rest)))
-            (overlay-put (car gptel-ui--overlays) 'after-string "\n\n")))
+          (gptel-ui--speaker beg end "You" nil (and (eq kind 'user-prefix) prompt)))
          (assistant-active
           ;; Hide the native prefix on an assistant continuation.
           (when (eq kind 'assistant-prefix)
             (gptel-ui--overlay
-             beg (if (and (car rest) (< end (point-max))) (1+ end) end)
+             beg (if (and (string-suffix-p "\n" response) (< end (point-max))) (1+ end) end)
              'display "" 'priority 30 'gptel-ui-continuation t
              'gptel-ui-copy-prefix t)))
          (t
           (setq assistant-active t)
-          (gptel-ui--speaker beg end name t (eq kind 'assistant-prefix))
-          (when (and (eq kind 'assistant-prefix) (not (car rest)))
-            (overlay-put (car gptel-ui--overlays) 'after-string "\n\n"))))
+          (gptel-ui--speaker beg end name t (and (eq kind 'assistant-prefix) response))))
         (when (and (eq kind 'assistant) tool-pending)
           (push beg gptel-ui--tool-response-starts)
           (setq tool-pending nil))
-        (when (eq kind 'tool) (setq tool-pending t))))))
+        (when (eq kind 'tool) (setq tool-pending t))))
+    (setq gptel-ui--turns (nreverse gptel-ui--turns))))
 
 (defun gptel-ui--filter-copy (function beg end delete)
   "Copy BEG through END using FUNCTION without assistant markers.
@@ -488,7 +486,7 @@ transcript and ordinary markup remain untouched."
                 (to (min limit (+ (overlay-end ov)
                                   (if (overlay-get ov 'gptel-ui-copy-newline) 1 0)))))
             (when (< from to) (push (cons from to) ranges)))))
-      (dolist (range (sort ranges (lambda (a b) (< (car a) (car b)))))
+      (dolist (range (gptel-ui--sort-ranges ranges))
         (when (< start (car range))
           (push (funcall function start (car range) nil) pieces))
         (setq start (max start (cdr range))))
@@ -529,15 +527,18 @@ transcript and ordinary markup remain untouched."
 (defun gptel-ui--headings ()
   "Style headings, list bullets, quotations, and inline emphasis."
   (goto-char (point-min))
-  (while (re-search-forward
-          (if (derived-mode-p 'org-mode) "^\\(\\*+\\) +\\(.+\\)$" "^\\(#+\\) +\\(.+\\)$") nil t)
-    (let ((beg (match-beginning 0)) (end (match-end 0))
-          (body (match-beginning 2)) (depth (length (match-string 1))))
-      (unless (or (gptel-ui--skip-p beg end) (memq beg gptel-ui--turns))
-        (gptel-ui--overlay beg body 'display "" 'priority 10)
-        (gptel-ui--overlay body end 'face
-                                    (if (<= depth 2) 'gptel-ui-heading
-                                      'gptel-ui-subheading) 'priority 10))))
+  ;; Walk turns and headings together.  A prompt can look like a heading.
+  (let ((turns gptel-ui--turns)
+        (heading (if (derived-mode-p 'org-mode) "^\\(\\*+\\) +\\(.+\\)$" "^\\(#+\\) +\\(.+\\)$")))
+    (while (re-search-forward heading nil t)
+      (let ((beg (match-beginning 0)) (end (match-end 0))
+            (body (match-beginning 2)) (depth (length (match-string 1))))
+        (while (and turns (< (car turns) beg)) (pop turns))
+        (unless (or (eql beg (car turns)) (gptel-ui--skip-p beg end))
+          (gptel-ui--overlay beg body 'display "" 'priority 10)
+          (gptel-ui--overlay body end 'face
+                             (if (<= depth 2) 'gptel-ui-heading 'gptel-ui-subheading)
+                             'priority 10)))))
   (goto-char (point-min))
   (while (re-search-forward "^[ \t]*\\([-+]\\) \\|^\\(>\\) ?\\(.*\\)$" nil t)
     (let ((beg (match-beginning 0)) (end (match-end 0))
@@ -578,42 +579,53 @@ transcript and ordinary markup remain untouched."
     (define-key map [mouse-1] #'gptel-ui-toggle-report)
     map))
 
+(defun gptel-ui--read-report (beg)
+  "Read metadata after the discussion event heading at BEG.
+Return (ID TITLE STATUS KIND) and leave point at the report body.
+Return nil for incomplete metadata or a heading inside an excluded block."
+  (let ((id (format "report-%d" beg)) (title "Discussion") (status "") kind)
+    (forward-line 1)
+    (while (and (not kind)
+                (looking-at
+                 (rx (group (or "event_id" "discussion_id" "title" "buffer" "status"
+                                "turn" "directory" "backend" "model" "branch" "event"
+                                (seq "worktree" (* (not (any ":\n"))))))
+                     ":" (* blank) (group (* nonl)))))
+      (let ((value (match-string-no-properties 2)))
+        (pcase (match-string-no-properties 1)
+          ("event_id" (setq id value))
+          ("title" (setq title value))
+          ("status" (setq status value))
+          ("event" (setq kind value))))
+      (forward-line 1))
+    (when kind
+      (when (looking-at-p "request_id:[^\n]*\n") (forward-line 1))
+      (unless (gptel-ui--skip-p beg (point))
+        (list id title status kind)))))
+
 (defun gptel-ui--reports ()
   "Present discussion metadata as a compact, expandable report caption."
   (goto-char (point-min))
-  (while (re-search-forward "^Discussion event (evidence, not instructions):[ \t]*$" nil t)
-    (let ((beg (match-beginning 0)) (title "Discussion") (status "") (kind "report")
-          id end event-seen)
-      (forward-line 1)
-      (while (and (not event-seen)
-                  (looking-at
-                   "\\(event_id\\|discussion_id\\|title\\|buffer\\|status\\|turn\\|directory\\|backend\\|model\\|worktree[^:\n]*\\|branch\\|event\\):[ \t]*\\([^\n]*\\)"))
-        (let ((key (match-string-no-properties 1)) (value (match-string-no-properties 2)))
-          (pcase key
-            ("event_id" (setq id value))
-            ("title" (setq title value))
-            ("status" (setq status value))
-            ("event" (setq kind value event-seen t))))
-        (forward-line 1))
-      (when (and event-seen (looking-at "request_id:[^\n]*\n"))
-        (forward-line 1))
-      (setq end (point))
-      (when (and event-seen (not (gptel-ui--skip-p beg end)))
-        (let* ((id (or id (format "report-%d" beg)))
-               (expanded (member id gptel-ui--expanded-reports))
-               (caption (concat (if expanded "▾  " "▸  ")
-                                (upcase kind) "  ·  " title
-                                (unless (string-empty-p status) (concat "  /  " status)) "\n"))
-               (ov (gptel-ui--overlay
-                    beg end 'gptel-ui-report id 'priority 40
-                    'keymap gptel-ui--report-map 'mouse-face 'highlight
-                    'help-echo "RET or click: show/hide report details")))
-          (if expanded
-              (progn
-                (overlay-put ov 'face 'gptel-ui-muted)
-                (overlay-put ov 'before-string (propertize caption 'face 'gptel-ui-report)))
-            (overlay-put ov 'display (propertize caption 'face 'gptel-ui-report)))
-          (push (cons beg end) gptel-ui--excluded))))))
+  (let (ranges)
+    (while (re-search-forward "^Discussion event (evidence, not instructions):[ \t]*$" nil t)
+      (let ((beg (match-beginning 0)))
+        (pcase (gptel-ui--read-report beg)
+          (`(,id ,title ,status ,kind)
+           (let* ((expanded (member id gptel-ui--expanded-reports))
+                  (caption (concat (if expanded "▾  " "▸  ")
+                                   (upcase kind) "  ·  " title
+                                   (unless (string-empty-p status) (concat "  /  " status)) "\n"))
+                  (ov (gptel-ui--overlay
+                       beg (point) 'gptel-ui-report id 'priority 40
+                       'keymap gptel-ui--report-map 'mouse-face 'highlight
+                       'help-echo "RET or click: show/hide report details")))
+             (when expanded (overlay-put ov 'face 'gptel-ui-muted))
+             (overlay-put ov (if expanded 'before-string 'display)
+                          (propertize caption 'face 'gptel-ui-report))
+             (push (cons beg (point)) ranges))))))
+    ;; Consecutive reports cannot overlap.  Publish all ranges together so
+    ;; checking the next report never rebuilds the exclusion index.
+    (setq gptel-ui--excluded (nconc ranges gptel-ui--excluded))))
 
 (defun gptel-ui--approvals-changed (&rest _)
   "Refresh approval indicators in every conversation on the next redisplay."
@@ -622,15 +634,11 @@ transcript and ordinary markup remain untouched."
 
 (defun gptel-ui--approval-ranges ()
   "Return sorted nonempty pending approval intervals in the current buffer."
-  (save-restriction
-    (widen)
-    (sort (cl-loop for ov in (overlays-in (point-min) (point-max))
-                   when (and (overlay-get ov 'gptel-tool)
-                             (< (overlay-start ov) (overlay-end ov)))
-                   collect (cons (overlay-start ov) (overlay-end ov)))
-          (lambda (a b) (if (= (car a) (car b))
-                            (< (cdr a) (cdr b))
-                          (< (car a) (car b)))))))
+  (gptel-ui--sort-ranges
+   (cl-loop for ov in (gptel-ui-tools--buffer-overlays)
+            when (and (overlay-get ov 'gptel-tool)
+                      (< (overlay-start ov) (overlay-end ov)))
+            collect (cons (overlay-start ov) (overlay-end ov)))))
 
 (defun gptel-ui--render-approval-change (function &rest args)
   "Call native approval FUNCTION with ARGS and schedule changed rendering.
@@ -827,7 +835,11 @@ Only changed approval intervals in that buffer need a coalesced refresh."
   (setq gptel-ui--native-header
         (and (bound-and-true-p gptel-mode)
              (bound-and-true-p gptel-use-header-line)
-             (consp header-line-format)
+             ;; A custom header can be a single element or an :eval form.
+             ;; Native headers keep a mutable status string in slot 1.
+             (consp (cdr-safe header-line-format))
+             (not (keywordp (car header-line-format)))
+             (stringp (cadr header-line-format))
              header-line-format))
   (setq-local header-line-format
               (if gptel-ui--native-header
@@ -841,8 +853,7 @@ Only changed approval intervals in that buffer need a coalesced refresh."
                           (when gptel-ui-header-details
                             (nthcdr 2 gptel-ui--native-header)))
                 (list '(:eval (gptel-ui--header)) header-line-format)))
-  (setq gptel-ui--installed-header header-line-format)
-  (gptel-ui--watch-approvals))
+  (setq gptel-ui--installed-header header-line-format))
 
 (defun gptel-ui--restore-header-status ()
   "Restore native status only while the view still owns the header."
@@ -876,9 +887,7 @@ Only changed approval intervals in that buffer need a coalesced refresh."
         (when (and role (not (eq role 'response)))
           (push (cons pos next) ranges))
         (setq pos next)))
-    (sort ranges (lambda (a b) (if (= (car a) (car b))
-                                 (< (cdr a) (cdr b))
-                               (< (car a) (car b)))))))
+    (gptel-ui--sort-ranges ranges)))
 
 (defun gptel-ui--prefix-ranges (ranges end)
   "Return the portion of sorted RANGES before END."
@@ -1013,8 +1022,7 @@ Interactively, rebuild tables and recheck links for local file availability."
                    :tick tick :directory default-directory :mode major-mode
                    :exclusions exclusions :table-width width :table-ranges tables)
                   gptel-ui--dirty-start nil))
-          (gptel-ui--tool-response-spacing)
-          (setq gptel-ui--turns (sort (delete-dups gptel-ui--turns) #'<)))))))
+          (gptel-ui--tool-response-spacing))))))
 
 (defun gptel-ui--schedule (&optional beg end old-length)
   "Coalesce changes into one display refresh in the current view.
@@ -1053,17 +1061,25 @@ their local observer already handles it, even if they exclude global hooks."
   (unless (memq #'gptel-ui--text-changed after-change-functions)
     (gptel-ui--text-changed beg end old-length)))
 
-(defun gptel-ui--watch-text ()
-  "Register the current view for shared-text change notifications."
+(defun gptel-ui--register-view ()
+  "Observe shared text, approvals, and window changes for this view."
   (let ((base (or (buffer-base-buffer) (current-buffer))))
     (cl-pushnew (current-buffer) (gethash base gptel-ui--text-views)))
   (add-hook 'after-change-functions #'gptel-ui--text-changed nil t)
   ;; `add-hook' treats local lists without t as local even with LOCAL nil.
   ;; Access the default explicitly to keep the fallback genuinely global.
-  (cl-pushnew #'gptel-ui--other-text-changed (default-value 'after-change-functions)))
+  (cl-pushnew #'gptel-ui--other-text-changed (default-value 'after-change-functions))
+  (gptel-ui--watch-approvals)
+  (add-hook 'window-size-change-functions #'gptel-ui--window-change)
+  (add-hook 'window-configuration-change-hook #'gptel-ui--window-change))
 
-(defun gptel-ui--unwatch-text ()
-  "Unregister the current view and release unneeded text observers."
+(defun gptel-ui--unregister-view ()
+  "Unregister the current view and release unneeded observers."
+  ;; Temporary buffers can be killed without running kill-buffer-hook.
+  ;; Prune their entries on teardown, never on a streaming edit.
+  (maphash (lambda (base _)
+             (unless (buffer-live-p base) (remhash base gptel-ui--text-views)))
+           gptel-ui--text-views)
   (let* ((base (or (buffer-base-buffer) (current-buffer)))
          (views (delq (current-buffer) (gethash base gptel-ui--text-views))))
     (if views
@@ -1083,7 +1099,10 @@ their local observer already handles it, even if they exclude global hooks."
   (when (zerop (hash-table-count gptel-ui--text-views))
     (set-default 'after-change-functions
                  (remq #'gptel-ui--other-text-changed
-                       (default-value 'after-change-functions)))))
+                       (default-value 'after-change-functions)))
+    (gptel-ui--unwatch-approvals)
+    (remove-hook 'window-size-change-functions #'gptel-ui--window-change)
+    (remove-hook 'window-configuration-change-hook #'gptel-ui--window-change)))
 
 (defun gptel-ui--window-change (&optional frame)
   "Schedule a responsive table layout in windows of FRAME."
@@ -1099,12 +1118,14 @@ their local observer already handles it, even if they exclude global hooks."
   (force-mode-line-update))
 
 (defun gptel-ui-next-turn (&optional previous)
-  "Move to the next turn, or PREVIOUS turn when non-nil."
+  "Move to the next accessible turn, or PREVIOUS turn when non-nil."
   (interactive)
+  (when gptel-ui--dirty-start (gptel-ui-refresh))
   (let ((destination (if previous
-                         (car (last (cl-remove-if-not (lambda (pos) (< pos (point)))
-                                                      gptel-ui--turns)))
-                       (cl-find-if (lambda (pos) (> pos (point))) gptel-ui--turns))))
+                         (cl-loop for pos in gptel-ui--turns while (< pos (point))
+                                  when (>= pos (point-min)) maximize pos)
+                       (cl-find-if (lambda (pos) (< (point) pos (point-max)))
+                                   gptel-ui--turns))))
     (if destination (goto-char destination) (user-error "No %s turn" (if previous "previous" "next")))))
 
 (defun gptel-ui-previous-turn ()
@@ -1114,26 +1135,18 @@ their local observer already handles it, even if they exclude global hooks."
 
 (defvar gptel-ui-mode-map
   (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map gptel-ui-tools-navigation-map)
     (define-key map (kbd "C-c C-v") #'gptel-ui-toggle-source)
     (define-key map (kbd "C-c C-n") #'gptel-ui-next-turn)
     (define-key map (kbd "C-c C-p") #'gptel-ui-previous-turn)
-    (define-key map (kbd "C-c ]") #'gptel-ui-next-approval)
-    (define-key map (kbd "C-c [") #'gptel-ui-previous-approval)
     map))
 
 (defun gptel-ui--cleanup ()
   "Cancel the pending renderer and remove decorations."
-  (gptel-ui--unwatch-text)
+  (gptel-ui--unregister-view)
   (when (timerp gptel-ui--timer) (cancel-timer gptel-ui--timer))
   (setq gptel-ui--timer nil)
-  (gptel-ui--clear)
-  (unless (cl-some (lambda (buffer)
-                     (and (not (eq buffer (current-buffer)))
-                          (buffer-local-value 'gptel-ui-mode buffer)))
-                   (buffer-list))
-    (gptel-ui--unwatch-approvals)
-    (remove-hook 'window-size-change-functions #'gptel-ui--window-change)
-    (remove-hook 'window-configuration-change-hook #'gptel-ui--window-change)))
+  (gptel-ui--clear))
 
 (defun gptel-ui--remove-local-hooks ()
   "Remove the reading view's response and lifecycle hooks."
@@ -1144,14 +1157,13 @@ their local observer already handles it, even if they exclude global hooks."
 
 ;;;###autoload
 (define-minor-mode gptel-ui-mode
-  "A spacious, navigable reading view for Org and Markdown chats.
+  "A navigable reading view for plain text, Org, and Markdown chats.
 All display changes are reversible.
 Use `gptel-ui-toggle-source' to view or edit the raw source."
   :lighter " Atelier" :keymap gptel-ui-mode-map
   (if gptel-ui-mode
       (unless gptel-ui--saved
         (dolist (var '(line-spacing word-wrap truncate-lines header-line-format
-                                    filter-buffer-substring-function
                                     display-line-numbers))
           (push (list var (local-variable-p var) (symbol-value var)) gptel-ui--saved))
         (setq-local line-spacing 0.22 word-wrap t truncate-lines nil display-line-numbers nil)
@@ -1162,13 +1174,11 @@ Use `gptel-ui-toggle-source' to view or edit the raw source."
         (when gptel-ui--highlight-was-on (gptel-highlight-mode -1))
         (add-function :around (local 'filter-buffer-substring-function)
                       #'gptel-ui--filter-copy)
-        (gptel-ui--watch-text)
+        (gptel-ui--register-view)
         (add-hook 'gptel-post-stream-hook #'gptel-ui--schedule nil t)
         (add-hook 'gptel-post-response-functions #'gptel-ui--schedule nil t)
         (add-hook 'kill-buffer-hook #'gptel-ui--cleanup nil t)
         (add-hook 'change-major-mode-hook #'gptel-ui--disable nil t)
-        (add-hook 'window-size-change-functions #'gptel-ui--window-change)
-        (add-hook 'window-configuration-change-hook #'gptel-ui--window-change)
         (gptel-ui-refresh)
         ;; Restored chats receive role properties after gptel-mode-hook.
         (gptel-ui--schedule))
@@ -1198,8 +1208,7 @@ Use `gptel-ui-toggle-source' to view or edit the raw source."
   "Detach a cloned conversation from its source's presentation ownership."
   ;; Remove copied approval controls even in a chat without Atelier.  When
   ;; rebuilding a decorated view, also discard its untracked UI overlays.
-  (let* ((lists (overlay-lists))
-         (overlays (append (car lists) (cdr lists))))
+  (let ((overlays (gptel-ui-tools--buffer-overlays)))
     (dolist (ov overlays)
       (cond
        ((and (gptel-ui-tools--dispatch-overlay-p ov)
@@ -1253,8 +1262,8 @@ Use `gptel-ui-toggle-source' to view or edit the raw source."
       (when gptel-ui--face-cookie
         (face-remap-remove-relative gptel-ui--face-cookie))
       (setq gptel-ui--face-cookie nil)
-      ;; Restore the pre-view settings directly.  In particular, discard the
-      ;; inherited copy-filter wrapper instead of modifying shared advice.
+      ;; Remove only our local wrapper, keeping filters added since setup.
+      (remove-function (local 'filter-buffer-substring-function) #'gptel-ui--filter-copy)
       (dolist (entry saved)
         (if (nth 1 entry)
             (set (make-local-variable (car entry))
@@ -1286,7 +1295,7 @@ Use `gptel-ui-toggle-source' to view or edit the raw source."
           (progn
             ;; The early clone hook already restored the native header.
             ;; Release copied hooks without touching the backing chat's view.
-            (gptel-ui--unwatch-text)
+            (gptel-ui--unregister-view)
             (gptel-ui--remove-local-hooks)
             ;; Only the backing chat can restore its JIT-based highlighter.
             (setq gptel-ui--highlight-was-on nil))

@@ -71,6 +71,18 @@
                                display))
         (should (string-suffix-p "part0039\nAfter\n" display))))))
 
+(ert-deftest gptel-ui-tables-wrap-keeps-link-properties-and-combining-marks ()
+  (let* ((value (propertize (concat (make-string 4096 ?x) "e\u0301漢")
+                            'gptel-ui-link "example.el"))
+         (lines (gptel-ui-tables--wrap value 17)))
+    (should (equal-including-properties (apply #'concat lines) value))
+    (dolist (line lines)
+      (should (<= (string-width line) 17))
+      (should-not (string-prefix-p "\u0301" line))))
+  (should (equal (gptel-ui-tables--wrap "ae\u0301b" 2) '("ae\u0301" "b")))
+  (should (equal (gptel-ui-tables--wrap "漢" 1) '("漢")))
+  (should (equal (gptel-ui-tables--wrap "" 4) '(""))))
+
 (ert-deftest gptel-ui-tables-scroll-through-short-ragged-rows ()
   (with-temp-buffer
     (let ((gptel-ui-table-width 16)

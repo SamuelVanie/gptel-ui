@@ -181,6 +181,11 @@
                           (gptel-ui-links-render (point-min) (point-max)))
                    '("https://example.com/a_(b)" "https://example.com/c")))))
 
+(ert-deftest gptel-ui-links-trim-mixed-trailing-punctuation ()
+  (let ((target "https://example.test/a_(b)[c]"))
+    (should (equal target (gptel-ui-links--trim-bare
+                           (concat target ".)]!" (make-string 512 ?\))))))))
+
 (ert-deftest gptel-ui-links-web-activation-and-missing-file ()
   (let (visited)
     (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (setq visited url))))

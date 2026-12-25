@@ -84,6 +84,33 @@
         (should-not (overlay-get report 'display))
         (should (= (overlay-end report) body))))))
 
+(ert-deftest gptel-ui-reports-share-the-block-index-and-preserve-body-links ()
+  (gptel-ui-test--buffer
+    (let ((heading "Discussion event (evidence, not instructions):\n")
+          (sort-ranges (symbol-function 'gptel-ui--sort-ranges))
+          (sorts 0))
+      (insert "```text\n" heading "event: example\n```\n")
+      (dotimes (index 32)
+        (insert heading (format "event_id: %d\n" index)
+                "title: [metadata](title.el)\nworktree_branch_status: retained\n"
+                "event: report\nrequest_id: r1\n[body](body.el)\n"))
+      (insert heading "title: [partial](partial.el)\n")
+      (gptel-ui--blocks)
+      (cl-letf (((symbol-function 'gptel-ui--sort-ranges)
+                 (lambda (ranges)
+                   (cl-incf sorts)
+                   (funcall sort-ranges ranges))))
+        (gptel-ui--reports))
+      (should (= sorts 1))
+      (gptel-ui-mode 1)
+      (should (= 32 (cl-count-if (lambda (ov) (overlay-get ov 'gptel-ui-report))
+                                 gptel-ui--overlays)))
+      (let ((links (mapcar (lambda (ov) (overlay-get ov 'gptel-ui-link))
+                           gptel-ui--overlays)))
+        (should (= 32 (cl-count "body.el" links :test #'equal)))
+        (should (member "partial.el" links))
+        (should-not (member "title.el" links))))))
+
 (ert-deftest gptel-ui-does-not-style-fenced-examples-as-conversation ()
   (gptel-ui-test--buffer
     (insert "```text\n@user\n# Example\n[link](README.md)\n| a | b |\n| --- | --- |\n| x | y |\n```\n")
@@ -104,6 +131,27 @@
     (should (looking-at "@mayuri"))
     (gptel-ui-previous-turn)
     (should (= (point) (point-min)))))
+
+(ert-deftest gptel-ui-turn-navigation-respects-narrowing-and-pending-edits ()
+  (gptel-ui-test--buffer
+    (let ((gptel-ui-refresh-delay 3600))
+      (insert "@user\nFirst\n\n@mayuri\n"
+              (propertize "Reply" 'gptel 'response)
+              "\n\n@user\nSecond\n")
+      (gptel-ui-mode 1)
+      (goto-char (point-min))
+      (insert "Earlier text\n")
+      ;; The coalesced renderer has not run since turn positions shifted.
+      (gptel-ui-next-turn)
+      (should (looking-at-p "@mayuri"))
+      (let ((reply (point)))
+        (narrow-to-region (1- reply) (save-excursion (search-forward "Reply")))
+        (should-error (gptel-ui-next-turn) :type 'user-error)
+        (should-error (gptel-ui-previous-turn) :type 'user-error)
+        (should (= (point) reply))
+        (goto-char (point-max))
+        (gptel-ui-previous-turn)
+        (should (= (point) reply))))))
 
 (ert-deftest gptel-ui-inline-prefix-does-not-match-headings ()
   (gptel-ui-test--buffer
@@ -314,6 +362,16 @@
       (gptel-ui-mode -1)
       (should (eq (local-variable-p 'filter-buffer-substring-function) local))
       (should (eq filter-buffer-substring-function filter)))))
+
+(ert-deftest gptel-ui-disable-preserves-copy-filters-added-after-enable ()
+  (gptel-ui-test--buffer
+    (insert "@mayuri\nAnswer")
+    (gptel-ui-mode 1)
+    (add-function :filter-return (local 'filter-buffer-substring-function) #'upcase)
+    (should (equal (filter-buffer-substring (point-min) (point-max)) "ANSWER"))
+    (gptel-ui-mode -1)
+    (should (equal (filter-buffer-substring (point-min) (point-max))
+                   "@MAYURI\nANSWER"))))
 
 (ert-deftest gptel-ui-streaming-continuation-does-not-add-speaker ()
   (gptel-ui-test--buffer

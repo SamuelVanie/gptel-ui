@@ -13,6 +13,17 @@
 (defvar gptel-use-header-line)
 (defvar gptel-tool-call-actions-map)
 
+(ert-deftest gptel-ui-header-custom-format-has-no-native-status-slot ()
+  (dolist (custom '(("Project") (:eval (buffer-name)) (:eval "Info")))
+    (with-temp-buffer
+      (let ((gptel-mode t) (gptel-use-header-line t))
+        (setq-local header-line-format custom)
+        (gptel-ui-mode 1)
+        (should (eq (cadr header-line-format) custom))
+        (gptel-ui-mode -1)
+        (should (eq header-line-format custom))
+        (should-not gptel-ui--timer)))))
+
 (ert-deftest gptel-ui-header-compact-preserves-status-and-native-identity ()
   (with-temp-buffer
     (let* ((gptel-mode t)

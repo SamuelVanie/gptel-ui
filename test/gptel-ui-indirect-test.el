@@ -259,6 +259,20 @@
                 (not (memq #'gptel-ui--other-text-changed
                            (default-value 'after-change-functions)))))))
 
+(ert-deftest gptel-ui-teardown-releases-temporary-views-without-kill-hooks ()
+  (let ((temporary (with-temp-buffer
+                     (gptel-ui-mode 1)
+                     (gptel-ui-refresh)
+                     (current-buffer))))
+    (should-not (buffer-live-p temporary))
+    (with-temp-buffer
+      (gptel-ui-mode 1)
+      (gptel-ui-mode -1))
+    (should-not (gethash temporary gptel-ui--text-views))
+    (should-not gptel-ui--watching-approvals)
+    (should-not (memq #'gptel-ui--other-text-changed
+                      (default-value 'after-change-functions)))))
+
 (ert-deftest gptel-ui-indirect-local-hooks-without-defaults ()
   (with-temp-buffer
     (setq-local after-change-functions '(ignore))

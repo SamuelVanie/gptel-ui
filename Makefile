@@ -25,4 +25,4 @@ checkdoc:
 	  $(ELFILES)
 
 clean:
-	find . -name '*.elc' -delete
+	$(RM) gptel-ui*.elc gptel-runner-chat*.elc test/gptel-ui*.elc

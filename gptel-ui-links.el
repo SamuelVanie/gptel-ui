@@ -202,14 +202,22 @@ Point is initially just after the opening parenthesis."
 
 (defun gptel-ui-links--trim-bare (target)
   "Trim sentence punctuation and unmatched delimiters from bare TARGET."
-  (setq target (string-trim-right target "[.,;:!?]+"))
-  (while (and (> (length target) 0)
-              (let* ((last (aref target (1- (length target))))
-                     (opening (cdr (assq last '((?\) . ?\() (?\] . ?\[))))))
-                (and opening
-                     (> (cl-count last target) (cl-count opening target)))))
-    (setq target (substring target 0 -1)))
-  target)
+  (let ((end (length target)) parens brackets)
+    ;; Count unmatched delimiters at most once per kind, even when a
+    ;; streamed path is followed by a long string of closing brackets.
+    (while (and (> end 0)
+                (pcase (aref target (1- end))
+                  ((or ?. ?, ?\; ?: ?! ??) t)
+                  (?\)
+                   (unless parens
+                     (setq parens (- (cl-count ?\) target) (cl-count ?\( target))))
+                   (>= (cl-decf parens) 0))
+                  (?\]
+                   (unless brackets
+                     (setq brackets (- (cl-count ?\] target) (cl-count ?\[ target))))
+                   (>= (cl-decf brackets) 0))))
+      (cl-decf end))
+    (if (= end (length target)) target (substring target 0 end))))
 
 (defun gptel-ui-links--overlap-p (begin end ranges)
   "Whether BEGIN through END overlaps sorted disjoint RANGES.
@@ -295,7 +303,8 @@ multiline matches since descriptions cannot span element boundaries."
       (goto-char paragraph-end))))
 
 (defun gptel-ui-links-render (start end &optional skip-p org-table-cell)
-  "Return link overlays for START through END without changing text.
+  "Return link overlays in source order for START through END.
+Leave source text unchanged.
 SKIP-P, when non-nil, receives candidate start and end positions; a
 non-nil result excludes the link.  ORG-TABLE-CELL means rendering an Org
 cell in a temporary buffer, where native links need display actions.

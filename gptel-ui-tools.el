@@ -119,19 +119,30 @@
   "Return a position at OVERLAY's prompt with native approval keys active."
   (let* ((start (overlay-start overlay))
          (end (overlay-end overlay))
-         (prompts (cl-remove-if-not
-                   (lambda (prompt)
-                     (and (overlayp prompt)
-                          (eq (overlay-buffer prompt) (overlay-buffer overlay))
-                          (<= start (overlay-start prompt))
-                          (<= (overlay-start prompt) end)))
-                   (ensure-list (overlay-get overlay 'prompt))))
-         (position (if prompts
-                       (apply #'min (mapcar #'overlay-start prompts))
-                     start)))
+         (position
+          (cl-loop for prompt in (ensure-list (overlay-get overlay 'prompt))
+                   when (and (overlayp prompt)
+                             (eq (overlay-buffer prompt) (overlay-buffer overlay))
+                             (<= start (overlay-start prompt) end))
+                   minimize (overlay-start prompt))))
     ;; A custom tool preview can leave a zero-width prompt at the end of the
     ;; dispatch overlay.  Its keys are active only before that end.
-    (max start (min position (1- end)))))
+    (max start (min (or position start) (1- end)))))
+
+(defun gptel-ui-tools--approval-before-p (left right)
+  "Whether LEFT precedes RIGHT by buffer name and prompt position.
+Either overlay can be nil to compare against point in the current buffer."
+  (let ((a (if left (overlay-buffer left) (current-buffer)))
+        (b (if right (overlay-buffer right) (current-buffer))))
+    (if (eq a b)
+        (< (if left (gptel-ui-tools--approval-position left) (point))
+           (if right (gptel-ui-tools--approval-position right) (point)))
+      (string< (buffer-name a) (buffer-name b)))))
+
+(defun gptel-ui-tools--buffer-overlays ()
+  "Return all overlays in the current buffer, including outside narrowing."
+  (let ((lists (overlay-lists)))
+    (nconc (car lists) (cdr lists))))
 
 (defun gptel-ui-tools-pending-approvals ()
   "Return live native tool approval overlays across all buffers.
@@ -139,29 +150,19 @@ Include hidden subagent buffers, even without `gptel-ui-mode'.  The stable
 order is by buffer name, then prompt position; switching buffers does not
 reorder the queue.  Each overlay represents one native approval group."
   (let (approvals)
-    (dolist (buffer (sort (buffer-list)
-                         (lambda (left right)
-                           (string< (buffer-name left) (buffer-name right)))))
+    (dolist (buffer (buffer-list))
       (with-current-buffer buffer
-        ;; Unlike `overlays-in', this also finds prompts outside narrowing.
-        (let* ((lists (overlay-lists))
-               (pending (cl-remove-if-not
-                         #'gptel-ui-tools--pending-approval-p
-                         (append (car lists) (cdr lists)))))
-          (setq approvals
-                (nconc approvals
-                       (sort pending
-                             (lambda (left right)
-                               (< (gptel-ui-tools--approval-position left)
-                                  (gptel-ui-tools--approval-position right)))))))))
-    approvals))
+        (dolist (overlay (gptel-ui-tools--buffer-overlays))
+          (when (gptel-ui-tools--pending-approval-p overlay)
+            (push overlay approvals)))))
+    (sort approvals #'gptel-ui-tools--approval-before-p)))
 
 (defvar gptel-ui-tools-navigation-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "C-c ]") #'gptel-ui-next-approval)
     (define-key map (kbd "C-c [") #'gptel-ui-previous-approval)
     map)
-  "Temporary navigation bindings when visiting a non-Atelier approval.
+  "Navigation bindings for chat views and temporary visits to approvals.
 Native approval actions continue to come from the original overlay.")
 
 (defun gptel-ui-tools--keep-navigation-p ()
@@ -187,19 +188,12 @@ native bindings for `gptel--accept-tool-calls', `gptel--reject-tool-calls',
 No tool is run by moving."
   (interactive)
   (let* ((approvals (gptel-ui-tools-pending-approvals))
-         (name (buffer-name))
-         (position (point))
          (ordered (if previous (reverse approvals) approvals))
          (target
           (or (cl-find-if
                (lambda (overlay)
-                 (let ((other-name (buffer-name (overlay-buffer overlay)))
-                       (other-position (gptel-ui-tools--approval-position overlay)))
-                   (if (equal name other-name)
-                       (if previous (< other-position position)
-                         (> other-position position))
-                     (if previous (string< other-name name)
-                       (string< name other-name)))))
+                 (if previous (gptel-ui-tools--approval-before-p overlay nil)
+                   (gptel-ui-tools--approval-before-p nil overlay)))
                ordered)
               (car ordered))))
     (unless target (user-error "No pending tool approvals"))
@@ -258,20 +252,35 @@ Return (PLIST . POSITION) where POSITION ends the serialized metadata."
      (t (prin1-to-string args)))))
 
 (defun gptel-ui-tools--summary (info metadata)
-  "Return a (NAME . SUMMARY) pair from INFO and parsed METADATA."
-  (let ((name (and metadata (plist-get (car metadata) :name)))
-        (args (and metadata (plist-get (car metadata) :args))))
-    (unless name
+  "Return (NAME SUMMARY INPUT) from fence INFO and parsed METADATA.
+INPUT is nil when only the fence supplies a description."
+  ;; The Lisp reader can restore text properties on serialized strings.
+  ;; Keep display substitutions and keymaps out of both the header and body.
+  (let* ((name (and metadata (substring-no-properties (plist-get (car metadata) :name))))
+         (args (plist-get (car metadata) :args))
+         (input (and metadata (substring-no-properties (gptel-ui-tools--input args))))
+         (summary (and args input)))
+    (unless metadata
       (setq info (string-trim (string-remove-prefix "tool" (string-trim info))))
       (when (string-match "\\`(\\([^()[:space:]]+\\)[ \t]*\\(.*\\)" info)
-        (setq name (match-string 1 info)
-              args (string-remove-suffix ")" (match-string 2 info)))))
-    (cons (or name "Tool")
-          (if args
-              (string-trim (replace-regexp-in-string
-                            "[\n\r\t ]+" " "
-                            (gptel-ui-tools--input args)))
-            ""))))
+        (setq name (match-string-no-properties 1 info)
+              summary (string-remove-suffix ")" (match-string-no-properties 2 info)))))
+    (list (or name "Tool")
+          (if summary (string-trim (replace-regexp-in-string "[\n\r\t ]+" " " summary)) "")
+          input)))
+
+(defun gptel-ui-tools--caption (name summary folded)
+  "Fit the tool NAME and SUMMARY in a header reflecting FOLDED state."
+  (let* ((windows (get-buffer-window-list (current-buffer) nil t))
+         (columns (if windows
+                      (cl-loop for window in windows minimize
+                               (/ (window-body-width window t)
+                                  (max 1 (window-font-width window 'gptel-ui-tool-header))))
+                    (window-body-width)))
+         (caption (concat "  " (if folded "▸" "▾") "  TOOL  ·  " name
+                          (unless (string-empty-p summary) (concat "   " summary)))))
+    (propertize (truncate-string-to-width caption (max 12 (- columns 5)) nil nil "…")
+                'face 'gptel-ui-tool-header)))
 
 (defun gptel-ui-tools-toggle (&optional event)
   "Toggle native tool details at point or mouse EVENT."
@@ -314,40 +323,24 @@ approval overlays remain untouched.  The caller owns the returned overlays."
                             (overlay-put ov (pop properties) (pop properties)))
                           (push ov overlays)
                           ov)))
-            (let* ((metadata (gptel-ui-tools--metadata body-beg body-end))
-                   (summary (gptel-ui-tools--summary info metadata))
-                   (folded (invisible-p (min body-beg (1- (point-max)))))
-                   (prefix (concat "  " (if folded "▸" "▾") "  TOOL  ·  " (car summary)))
-                   (windows (get-buffer-window-list (current-buffer) nil t))
-                   (width (max 12 (- (if windows
-                                            (apply #'min
-                                                   (mapcar (lambda (window)
-                                                             (/ (window-body-width window t)
-                                                                (max 1 (window-font-width
-                                                                        window 'gptel-ui-tool-header))))
-                                                           windows))
-                                          (window-body-width)) 5)))
-                   (caption (concat prefix
-                                    (unless (string-empty-p (cdr summary))
-                                      (concat "   " (truncate-string-to-width
-                                                    (cdr summary) (max 12 (- width (string-width prefix)))
-                                                    nil nil "…")))))
-                   (header (decorate beg opening-end
-                                     'display (propertize (truncate-string-to-width caption width nil nil "…")
-                                                          'face 'gptel-ui-tool-header)
-                                     'face 'gptel-ui-tool-header
-                                     'invisible (unless (eq buffer-invisibility-spec t)
-                                                  'gptel-ui-visible)
-                                     'priority 25
-                                     'gptel-ui-block-opening t
-                                     'gptel-ui-tool-header t)))
+            (pcase-let* ((metadata (gptel-ui-tools--metadata body-beg body-end))
+                         (`(,name ,summary ,input) (gptel-ui-tools--summary info metadata))
+                         (folded (invisible-p body-beg))
+                         (header (decorate beg opening-end
+                                           'display (gptel-ui-tools--caption name summary folded)
+                                           'face 'gptel-ui-tool-header
+                                           'invisible (unless (eq buffer-invisibility-spec t)
+                                                        'gptel-ui-visible)
+                                           'priority 25
+                                           'gptel-ui-block-opening t
+                                           'gptel-ui-tool-header t)))
               ;; A pending approval can span earlier result blocks.  A new
               ;; keymap there would otherwise shadow the approval's C-c keys.
               (when (and close-beg (not (gptel-ui-tools--approval-p beg opening-end)))
                 (overlay-put header 'keymap gptel-ui-tools-map)
                 (overlay-put header 'mouse-face 'highlight)
                 (overlay-put header 'help-echo
-                             (concat (car summary) "  " (cdr summary)
+                             (concat name "  " summary
                                      "\nRET or click: expand/collapse native tool details")))
               (when (< body-beg body-end)
                 (decorate body-beg body-end 'face 'gptel-ui-tool-body
@@ -357,9 +350,7 @@ approval overlays remain untouched.  The caller owns the returned overlays."
                     (decorate body-beg input-end 'priority 15
                               'display (concat
                                         (propertize "INPUT\n" 'face 'gptel-ui-tool-label)
-                                        (propertize (gptel-ui-tools--input
-                                                     (plist-get (car metadata) :args))
-                                                    'face 'gptel-ui-tool-body)))
+                                        (propertize input 'face 'gptel-ui-tool-body)))
                     (goto-char input-end)
                     (skip-chars-forward " \t\n" body-end)
                     (when (< (point) body-end)

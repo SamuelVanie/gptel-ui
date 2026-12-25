@@ -136,9 +136,8 @@ This is a display-column limit, measured using the fixed-pitch table font."
             (with-temp-buffer
               (insert text)
               (let ((position (point-min)) pieces)
-                (dolist (overlay
-                         (sort (gptel-ui-links-render (point-min) (point-max) nil org-table-cell)
-                               (lambda (a b) (< (overlay-start a) (overlay-start b)))))
+                (dolist (overlay (gptel-ui-links-render
+                                  (point-min) (point-max) nil org-table-cell))
                   (push (buffer-substring-no-properties position (overlay-start overlay)) pieces)
                   (push (or (overlay-get overlay 'display)
                             (gptel-ui-links-string
@@ -190,18 +189,28 @@ This is a display-column limit, measured using the fixed-pitch table font."
 
 (defun gptel-ui-tables--wrap (text width)
   "Wrap TEXT to display WIDTH, breaking long words without losing content."
-  (let (lines)
-    (while (> (string-width text) width)
-      (let* ((prefix (truncate-string-to-width text width))
-             (cut (length prefix)))
-        ;; Prefer a word boundary, but retain all characters in long paths.
-        (when (string-match "[ \t]+[^ \t]*\\'" prefix)
-          (when (> (match-beginning 0) (/ width 3))
-            (setq cut (match-beginning 0))))
-        (when (zerop cut) (setq cut 1))
-        (push (substring text 0 cut) lines)
-        (setq text (string-trim-left (substring text cut)))))
-    (nreverse (cons text lines))))
+  (if (<= (string-width text) width)
+      (list text)
+    ;; Keep a cursor into the original string.  Measuring and copying the
+    ;; entire remaining suffix on each line is quadratic for long cells.
+    (let ((start 0) (limit (length text)) lines)
+      (while (< start limit)
+        (let ((end start) (columns 0))
+          ;; Include combining marks after the last column.  Always consume
+          ;; at least one character, even in a pane narrower than a glyph.
+          (while (and (< end limit)
+                      (or (<= (cl-incf columns (char-width (aref text end))) width)
+                          (= end start)))
+            (cl-incf end))
+          (let ((line (substring text start end)))
+            (when (and (< end limit)
+                       (string-match "[ \t]+[^ \t]*\\'" line)
+                       (> (match-beginning 0) (/ width 3)))
+              (setq line (substring line 0 (match-beginning 0))))
+            (push line lines)
+            (setq start (or (string-match "[^ \t\n\r]" text (+ start (length line)))
+                            limit)))))
+      (nreverse lines))))
 
 (defun gptel-ui-tables--card (headers row count width number)
   "Render ROW as record NUMBER with COUNT labeled fields from HEADERS at WIDTH."
