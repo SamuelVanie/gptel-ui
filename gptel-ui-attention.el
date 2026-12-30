@@ -114,7 +114,9 @@ the first Atelier view opens.  The picker always requests fresh data."
                   :visit (lambda ()
                            (unless (memq buffer (gptel-ui-attention--questions))
                              (user-error "These questions are no longer pending"))
-                           (pop-to-buffer-same-window buffer)))
+                           (if-let* ((window (get-buffer-window buffer 'visible)))
+                               (select-window window)
+                             (pop-to-buffer-same-window buffer))))
             items))
     (nreverse items)))
 
