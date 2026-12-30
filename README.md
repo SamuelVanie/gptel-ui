@@ -77,12 +77,34 @@ cutting text retains the original content for undoing or moving it.
 | Expand report details | Click or `RET` on its header |
 | Read or edit the original source | `C-c C-v` |
 | Next / previous conversation turn | `C-c C-n` / `C-c C-p` |
+| Choose a pending decision across projects | `C-c !` or `M-x gptel-ui-next-decision` |
 | Next / previous pending approval (across buffers) | `C-c ]` / `C-c [` |
 | Next / previous waiting question batch (with gptel-agent) | `C-c ?` / `C-u C-c ?` |
 | Accept / refuse the approval at point | `C-c C-c` / `C-c C-k` |
 | Refresh the display | `M-x gptel-ui-refresh` |
 | Preview locally | `M-x gptel-ui-demo` |
 | Enable in one buffer | `M-x gptel-ui-mode` |
+
+### Decisions across projects
+
+Run `M-x gptel-ui-next-decision` from any buffer, or `C-c !` in Atelier.
+Choose a target by name, project, reason and age. The oldest request is
+the default. An age labeled **seen** starts when Atelier first observed
+the request. Selecting a request takes you to its native controls and
+leaves the decision open. Use `M-x quit-window` to return to your original
+position.
+
+The picker includes gptel approvals. Recent versions of Agent add waiting
+questions, file reviews and discussions with held messages. Runner adds
+feedback and worker requests. A prompt also visible in the native queues
+appears only once. The existing approval and question shortcuts still work.
+
+While a chat is visible, a small clickable count shows decisions beyond
+the native badges. For example, **+2 more** can mean two suspended Runner
+reviews. The count checks loaded providers every 10 seconds by default.
+Opening the picker always requests current data.
+
+### File links
 
 File references support project-relative and absolute paths, Markdown and
 Org links, and line/column suffixes. Existing backtick-quoted filenames
@@ -146,6 +168,7 @@ buffer presentation and copying behavior.
 | `gptel-ui-refresh-delay` | `0.18` | Seconds between display updates while streaming |
 | `gptel-ui-assistant-name` | `"Assistant"` | Label when no named response prefix is available |
 | `gptel-ui-header-details` | `nil` | Include native header settings such as Prompt and model |
+| `gptel-ui-attention-refresh-interval` | `10` | Seconds between header checks. Set to `nil` before enabling Atelier to hide the extra count |
 
 Use the `gptel-ui`, `gptel-ui-tables`, and `gptel-ui-tools` customization
 groups to adjust the appearance and faces.
@@ -200,3 +223,10 @@ The tests use a mock transport for native streaming and aborts. They also
 check copying, status updates, tool folds, approval controls, and mode
 lifecycle. The inline prompt and outside-access tests run when you include
 `-L /path/to/gptel-inline` and `-L /path/to/gptel-agent`, respectively.
+Include Agent to exercise a saved Canvas and a real discussion event.
+Include both Agent and Runner for scripted decisions in a separate batch
+Emacs. The tests never need a model, browser or WebKit session.
+
+```sh
+make integration-test INTEGRATION_LOAD_PATH="-L /path/to/gptel -L /path/to/gptel-agent -L /path/to/gptel-runner"
+```

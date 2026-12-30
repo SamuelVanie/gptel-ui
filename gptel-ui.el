@@ -21,6 +21,7 @@
 (require 'gptel-ui-links)
 (require 'gptel-ui-tables)
 (require 'gptel-ui-tools)
+(require 'gptel-ui-attention)
 
 (defgroup gptel-ui nil
   "Readable conversations without changing their contents."
@@ -100,7 +101,6 @@ after changing this option."
 (declare-function gptel-agent-discussion--active-p "gptel-agent-discussion" (fsm))
 (declare-function gptel-agent-discussion-report-end "gptel-agent-discussion"
                   (event-id discussion-id beg))
-(declare-function gptel-agent-waiting-question-buffers "gptel-agent-tools" ())
 (declare-function gptel-agent-next-question "gptel-agent-tools" (&optional previous))
 
 (defvar-local gptel-ui--overlays nil)
@@ -715,6 +715,7 @@ Only changed approval intervals in that buffer need a coalesced refresh."
       (advice-add function :after #'gptel-ui--approvals-changed)
       (advice-add function :around #'gptel-ui--render-approval-change))
     (add-hook 'kill-buffer-hook #'gptel-ui--approvals-changed)
+    (gptel-ui-attention-start)
     (setq gptel-ui--watching-approvals t))
   (gptel-ui--approvals-changed))
 
@@ -724,6 +725,7 @@ Only changed approval intervals in that buffer need a coalesced refresh."
     (advice-remove function #'gptel-ui--approvals-changed)
     (advice-remove function #'gptel-ui--render-approval-change))
   (remove-hook 'kill-buffer-hook #'gptel-ui--approvals-changed)
+  (gptel-ui-attention-stop)
   (setq gptel-ui--watching-approvals nil
         gptel-ui--approval-cache nil
         gptel-ui--approval-cache-dirty t))
@@ -781,8 +783,7 @@ Only changed approval intervals in that buffer need a coalesced refresh."
 
 (defun gptel-ui--question-header ()
   "Show requests waiting for answers, separately from tool approvals."
-  (when-let* (((fboundp 'gptel-agent-waiting-question-buffers))
-              (buffers (gptel-agent-waiting-question-buffers))
+  (when-let* ((buffers (gptel-ui-attention--questions))
               (count (length buffers)))
     (propertize
      (format "  ? %d waiting  " count)
@@ -891,10 +892,16 @@ Only changed approval intervals in that buffer need a coalesced refresh."
                                 (gptel-agent-discussion--active-p fsm)
                               (not (memq (gptel-fsm-state fsm) '(DONE ERRS ABRT))))))))
 
+(defun gptel-ui--decision-header ()
+  "Show the native counts first, then any additional decisions."
+  (let ((approvals (gptel-ui--approval-header))
+        (questions (gptel-ui--question-header)))
+    (concat approvals questions
+            (gptel-ui-attention-header (or approvals questions)))))
+
 (defun gptel-ui--header ()
   "Return a compact conversation header, with approvals before other details."
-  (concat (gptel-ui--approval-header)
-          (gptel-ui--question-header)
+  (concat (gptel-ui--decision-header)
           (when (gptel-ui--agent-working-p)
             (propertize " ●" 'face 'success
                         'help-echo "Agent working in this Emacs session"))
@@ -1212,6 +1219,7 @@ their local observer already handles it, even if they exclude global hooks."
 (defvar gptel-ui-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map gptel-ui-tools-navigation-map)
+    (define-key map (kbd "C-c !") #'gptel-ui-next-decision)
     (define-key map (kbd "C-c C-v") #'gptel-ui-toggle-source)
     (define-key map (kbd "C-c C-n") #'gptel-ui-next-turn)
     (define-key map (kbd "C-c C-p") #'gptel-ui-previous-turn)
