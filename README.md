@@ -43,6 +43,11 @@ OUTPUT details; quotations use an italic text rail. Click a tool header or
 press `RET` to use gptel's native folding. Pending approval controls retain
 their existing shortcuts.
 
+Tooltips show a short hint. Expand the tool to inspect long arguments.
+For large calls Atelier shows the original input in place. `C-c C-v`
+always restores the source view. Folding changes only the display, so
+gptel can still include the full arguments in a follow-up request.
+
 The header puts a clickable pending-approval count before the chat identity
 and live status. It includes approvals in other chats and hidden subagent
 buffers, so a busy main conversation cannot scroll the notice away. Click

@@ -228,17 +228,52 @@ No tool is run by moving."
   (interactive)
   (gptel-ui-next-approval t))
 
+(defconst gptel-ui-tools--read-limit 16384
+  "Maximum number of source characters to pass to the Lisp reader.")
+
+(defun gptel-ui-tools--large-metadata (beg end)
+  "Locate an oversized native call in BEG to END without reading its payload.
+Keep only short arguments for identifying the call.  In particular, HTML
+may contain arbitrary blank lines, closing fences and JSON lookalikes."
+  (save-excursion
+    (save-restriction
+      (narrow-to-region beg end)
+      (goto-char beg)
+      (when (looking-at (rx "(:name \"" (group (1+ (any alnum "_.-"))) "\" :args ("))
+        (let ((name (match-string-no-properties 1))
+              (pos (match-end 0))
+              (parse-sexp-lookup-properties nil)
+              (syntax-propertize-function nil)
+              args)
+          (with-syntax-table emacs-lisp-mode-syntax-table
+            ;; Native arguments are a short plist or a positional list.
+            ;; Scan past long values in place, keeping key/value alignment.
+            (goto-char pos)
+            (while (and (< (length args) 32) (not (looking-at-p "))")))
+              (let ((next (scan-sexps (point) 1)))
+                (push (when (<= (- next (point)) 256)
+                        (car (read-from-string
+                              (buffer-substring-no-properties (point) next))))
+                      args)
+                (goto-char next)
+                (skip-chars-forward " \n\t")))
+            (when (looking-at-p "))")
+              (cons (list :name name :args (nreverse args) :large t)
+                    (+ 2 (point))))))))))
+
 (defun gptel-ui-tools--metadata (beg end)
   "Read the bounded native metadata at BEG, before END, without evaluation.
 Return (PLIST . POSITION) where POSITION ends the serialized metadata."
   (condition-case nil
       (let* ((read-circle nil)
-             (text (buffer-substring-no-properties beg (min end (+ beg 16384))))
-             (parsed (read-from-string text))
-             (value (car parsed)))
-        (when (and (proper-list-p value) (eq (car value) :name)
-                   (stringp (plist-get value :name)) (plist-member value :args))
-          (cons value (+ beg (cdr parsed)))))
+             (limit (min end (+ beg gptel-ui-tools--read-limit)))
+             (text (buffer-substring-no-properties beg limit)))
+        (condition-case nil
+            (pcase-let ((`(,value . ,length) (read-from-string text)))
+              (when (and (proper-list-p value) (eq (car value) :name)
+                         (stringp (plist-get value :name)) (plist-member value :args))
+                (cons value (+ beg length))))
+          (end-of-file (and (< limit end) (gptel-ui-tools--large-metadata beg end)))))
     (error nil)))
 
 (defun gptel-ui-tools--input (args)
@@ -258,6 +293,11 @@ Return (PLIST . POSITION) where POSITION ends the serialized metadata."
       (mapconcat (lambda (value) (if (stringp value) value (prin1-to-string value))) args "\n"))
      (t (prin1-to-string args)))))
 
+(defun gptel-ui-tools--shorten (string limit)
+  "Keep STRING within LIMIT characters, counting any ellipsis."
+  (if (<= (length string) limit) string
+    (concat (substring string 0 (1- limit)) "…")))
+
 (defun gptel-ui-tools--summary (info metadata)
   "Return (NAME SUMMARY INPUT) from fence INFO and parsed METADATA.
 INPUT is nil when only the fence supplies a description."
@@ -265,15 +305,19 @@ INPUT is nil when only the fence supplies a description."
   ;; Keep display substitutions and keymaps out of both the header and body.
   (let* ((name (and metadata (substring-no-properties (plist-get (car metadata) :name))))
          (args (plist-get (car metadata) :args))
-         (input (and metadata (substring-no-properties (gptel-ui-tools--input args))))
-         (summary (and args input)))
+         (large (plist-get (car metadata) :large))
+         (input (and metadata (not large)
+                     (substring-no-properties (gptel-ui-tools--input args))))
+         (summary (if large "Large input · expand for source" (and args input))))
     (unless metadata
       (setq info (string-trim (string-remove-prefix "tool" (string-trim info))))
       (when (string-match "\\`(\\([^()[:space:]]+\\)[ \t]*\\(.*\\)" info)
         (setq name (match-string-no-properties 1 info)
               summary (string-remove-suffix ")" (match-string-no-properties 2 info)))))
-    (list (or name "Tool")
-          (if summary (string-trim (replace-regexp-in-string "[\n\r\t ]+" " " summary)) "")
+    (list (gptel-ui-tools--shorten (or name "Tool") 64)
+          (if (equal name "Canvas") ""
+            (string-trim (replace-regexp-in-string
+                          "[\n\r\t ]+" " " (gptel-ui-tools--shorten (or summary "") 160))))
           input)))
 
 (defun gptel-ui-tools--caption (name summary folded)
@@ -354,10 +398,14 @@ approval overlays remain untouched.  The caller owns the returned overlays."
                           'line-prefix "   │  " 'wrap-prefix "   │  " 'priority 2))
               (if metadata
                   (let ((input-end (cdr metadata)))
-                    (decorate body-beg input-end 'priority 15
-                              'display (concat
-                                        (propertize "INPUT\n" 'face 'gptel-ui-tool-label)
-                                        (propertize input 'face 'gptel-ui-tool-body)))
+                    (if input
+                        (decorate body-beg input-end 'priority 15
+                                  'display (concat
+                                            (propertize "INPUT\n" 'face 'gptel-ui-tool-label)
+                                            (propertize input 'face 'gptel-ui-tool-body)))
+                      (decorate body-beg (1+ body-beg) 'priority 15
+                                'before-string (propertize "INPUT · original source\n"
+                                                           'face 'gptel-ui-tool-label)))
                     (goto-char input-end)
                     (skip-chars-forward " \t\n" body-end)
                     (when (< (point) body-end)

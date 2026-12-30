@@ -125,6 +125,44 @@ INCOMPLETE omits the closing fence."
       (should (string-match-p "must not run"
                               (gptel-ui-tools--input (plist-get (car metadata) :args)))))))
 
+(ert-deftest gptel-ui-tools-long-inputs-keep-source-out-of-hints ()
+  (dolist (size '(12000 19000))
+    (with-temp-buffer
+      (org-mode)
+      (let* ((html (concat (make-string size ?x) "\n\n))\n\n{\"id\":\"fake\"}\n#+end_tool"))
+             (call (prin1-to-string (list :name "Write" :args
+                                          (list :html html :title "Example")))))
+        (insert "#+begin_tool (Write ...)\n")
+        (let ((beg (point)))
+          (insert (propertize (concat call "\n\nActual output\n") 'gptel '(tool . "abc")))
+          (let ((close (point)))
+            (insert "#+end_tool")
+            (let* ((source (buffer-string))
+                   (metadata (gptel-ui-tools--metadata beg close))
+                   (overlays (gptel-ui-tools-render-block
+                              1 (1- beg) beg close (point) "(Write ...)"))
+                   (header (car overlays))
+                   (hint (overlay-get header 'help-echo)))
+              (should (< (length hint) 256))
+              (should (string-search "expand" hint))
+              (should (= (cdr metadata) (+ beg (length call))))
+              (should (equal "Example" (plist-get (plist-get (car metadata) :args) :title)))
+              (should (equal (get-char-property (+ beg (length call) 2) 'before-string)
+                             "OUTPUT\n"))
+              (let ((input (get-char-property beg 'display)))
+                (if (> size gptel-ui-tools--read-limit)
+                    (progn
+                      (should-not input)
+                      (should (string-search "original source"
+                                             (get-char-property beg 'before-string))))
+                  (should (string-search html input))))
+              (should (equal-including-properties source (buffer-string))))))))))
+
+(ert-deftest gptel-ui-tools-truncated-large-call-has-no-output-boundary ()
+  (with-temp-buffer
+    (insert "(:name \"Canvas\" :args (:html \"" (make-string 19000 ?x) "))\n\n{}")
+    (should-not (gptel-ui-tools--metadata 1 (point-max)))))
+
 (ert-deftest gptel-ui-tools-serialized-strings-stay-plain-in-the-view ()
   (with-temp-buffer
     (insert "#+begin_tool Tool\n")
