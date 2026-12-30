@@ -98,6 +98,8 @@ after changing this option."
 (declare-function gptel-fsm-state "gptel-request" (fsm))
 (declare-function gptel-fsm-info "gptel-request" (fsm))
 (declare-function gptel-agent-discussion--active-p "gptel-agent-discussion" (fsm))
+(declare-function gptel-agent-waiting-question-buffers "gptel-agent-tools" ())
+(declare-function gptel-agent-next-question "gptel-agent-tools" (&optional previous))
 
 (defvar-local gptel-ui--overlays nil)
 (cl-defstruct (gptel-ui--render-cache (:constructor gptel-ui--make-render-cache))
@@ -717,6 +719,33 @@ Only changed approval intervals in that buffer need a coalesced refresh."
                "\nClick to visit the next approval, or "
                (substitute-command-keys "\\[gptel-ui-next-approval]"))))))
 
+(defun gptel-ui--header-next-question (event)
+  "Visit the next waiting question batch from the header clicked by EVENT."
+  (interactive "e")
+  (let ((window (posn-window (event-start event))))
+    (when (window-live-p window) (select-window window)))
+  (gptel-agent-next-question))
+
+(defvar gptel-ui--question-header-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [header-line mouse-1] #'gptel-ui--header-next-question)
+    (define-key map [mouse-1] #'gptel-ui--header-next-question)
+    map)
+  "Navigation from the waiting questions indicator.")
+
+(defun gptel-ui--question-header ()
+  "Show requests waiting for answers, separately from tool approvals."
+  (when-let* (((fboundp 'gptel-agent-waiting-question-buffers))
+              (buffers (gptel-agent-waiting-question-buffers))
+              (count (length buffers)))
+    (propertize
+     (format "  ? %d waiting  " count)
+     'face 'gptel-ui-approval 'mouse-face 'highlight
+     'local-map gptel-ui--question-header-map
+     'help-echo
+     (concat "Waiting for answers: " (mapconcat #'buffer-name buffers ", ")
+             "\nClick or press C-c ? to visit the next batch"))))
+
 (defvar gptel-ui--requests (make-hash-table :test #'eq :weakness 'key)
   "Outstanding request FSMs.  A paused value marks explicitly cancelled tools.")
 (defvar gptel-ui--tool-request nil
@@ -819,6 +848,7 @@ Only changed approval intervals in that buffer need a coalesced refresh."
 (defun gptel-ui--header ()
   "Return a compact conversation header, with approvals before other details."
   (concat (gptel-ui--approval-header)
+          (gptel-ui--question-header)
           (when (gptel-ui--agent-working-p)
             (propertize " ●" 'face 'success
                         'help-echo "Agent working in this Emacs session"))
@@ -1140,6 +1170,10 @@ their local observer already handles it, even if they exclude global hooks."
     (define-key map (kbd "C-c C-n") #'gptel-ui-next-turn)
     (define-key map (kbd "C-c C-p") #'gptel-ui-previous-turn)
     map))
+
+(with-eval-after-load 'gptel-agent-tools
+  (when (fboundp 'gptel-agent-next-question)
+    (define-key gptel-ui-mode-map (kbd "C-c ?") #'gptel-agent-next-question)))
 
 (defun gptel-ui--cleanup ()
   "Cancel the pending renderer and remove decorations."

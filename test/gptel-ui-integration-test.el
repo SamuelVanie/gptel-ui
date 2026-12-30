@@ -48,6 +48,41 @@
   (should (featurep 'gptel-ui))
   (should (featurep 'gptel)))
 
+(ert-deftest gptel-ui-integration-hidden-questions-have-independent-navigation ()
+  (skip-unless (and (require 'gptel-agent-tools nil t)
+                    (fboundp 'gptel-agent-waiting-question-buffers)))
+  (save-window-excursion
+    (gptel-ui-integration-test--chat 'text-mode
+      (gptel-ui-mode 1)
+      (let* ((worker (generate-new-buffer " *ui-question-worker*"))
+             (fsm (gptel-make-fsm :state 'TOOL :info (list :buffer worker)))
+             (result nil))
+        (unwind-protect
+            (progn
+              (gptel-agent--ask-dispatch
+               #'ignore fsm '((:question "Ready?" :choices [(:value "Yes")])) "add")
+              (should-not (gptel-ui--question-header))
+              (gptel-agent--ask-dispatch (lambda (text) (setq result text)) fsm nil "wait")
+              (let* ((header (gptel-ui--header))
+                     (badge (string-match "1 waiting" header)))
+                (should badge)
+                (should (< badge (string-match "CHAT" header)))
+                (should (eq (get-text-property badge 'local-map header)
+                            gptel-ui--question-header-map))
+                (should (string-match-p "ui-question-worker"
+                                        (get-text-property badge 'help-echo header))))
+              (should-not (gptel-ui-tools-pending-approvals))
+              (should (eq (key-binding (kbd "C-c ]")) #'gptel-ui-next-approval))
+              (call-interactively (key-binding (kbd "C-c ?")))
+              (should-not result)
+              (with-current-buffer (window-buffer)
+                (should (eq (key-binding (kbd "C-c C-k")) #'gptel-agent--ask-cancel))
+                (call-interactively (key-binding (kbd "C-c C-k"))))
+              (should (string-match-p "cancelled" result))
+              (should-not (gptel-ui--question-header)))
+          (gptel-agent--ask-cleanup fsm)
+          (kill-buffer worker))))))
+
 (ert-deftest gptel-ui-integration-native-header-status-survives ()
   (dolist (mode gptel-ui-integration-test--modes)
     (gptel-ui-integration-test--chat mode

@@ -49,6 +49,10 @@ buffers, so a busy main conversation cannot scroll the notice away. Click
 the count or use `C-c ]` / `C-c [` to visit each prompt in the current window.
 At the prompt, `C-c C-c` accepts and `C-c C-k` refuses using gptel's native controls.
 Cycling wraps around and remains available after jumping into a subagent.
+With a recent `gptel-agent`, **? 2 waiting** means two requests are waiting
+for answers. Click this count or use `C-c ?` to visit the oldest waiting
+batch, even in a hidden discussion. Repeat in the questions buffer to cycle
+in arrival order. Visiting keeps saved answers and tool approvals unchanged.
 Every chat header also shows a **●** while gptel is handling a
 request anywhere in this Emacs session, including a tool call in a hidden
 buffer. The marker clears when the last request or delegated agent finishes.
@@ -69,6 +73,7 @@ cutting text retains the original content for undoing or moving it.
 | Read or edit the original source | `C-c C-v` |
 | Next / previous conversation turn | `C-c C-n` / `C-c C-p` |
 | Next / previous pending approval (across buffers) | `C-c ]` / `C-c [` |
+| Next / previous waiting question batch (with gptel-agent) | `C-c ?` / `C-u C-c ?` |
 | Accept / refuse the approval at point | `C-c C-c` / `C-c C-k` |
 | Refresh the display | `M-x gptel-ui-refresh` |
 | Preview locally | `M-x gptel-ui-demo` |
