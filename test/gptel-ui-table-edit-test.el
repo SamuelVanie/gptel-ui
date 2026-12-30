@@ -153,6 +153,29 @@ Point starts inside the second table.  SOURCE is the chat buffer."
           (should (equal-including-properties before (buffer-string)))))
       (call-interactively #'gptel-ui-table-edit-cancel))))
 
+(ert-deftest gptel-ui-table-edit-checks-current-bounds-before-opening ()
+  (gptel-ui-table-edit-test--chat
+    (save-excursion
+      (goto-char (point-min))
+      (search-forward "Result")
+      (forward-line)
+      (delete-region (point) (line-end-position)))
+    (should gptel-ui--dirty-start)
+    (should-error (gptel-ui-edit-table) :type 'user-error)
+    (should (eq (current-buffer) source))))
+
+(ert-deftest gptel-ui-table-edit-stale-display-link-never-opens ()
+  (gptel-ui-table-edit-test--chat
+    (let* ((display (get-char-property (point) 'display))
+           (location (list (selected-window) (point) '(0 . 0) 0
+                           (cons display (string-search "manual" display)) (point))))
+      (save-excursion
+        (search-forward "example.test")
+        (replace-match "changed.test"))
+      (cl-letf (((symbol-function 'gptel-ui-links--visit)
+                 (lambda (_) (ert-fail "Opened a stale table link"))))
+        (should-error (gptel-ui-links-open (list 'mouse-1 location)) :type 'user-error)))))
+
 (ert-deftest gptel-ui-table-edit-click-text-and-follow-link ()
   (gptel-ui-table-edit-test--chat
     ;; The same display line has an actionable link and ordinary table text.

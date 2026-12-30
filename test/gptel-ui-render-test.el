@@ -3,6 +3,10 @@
 (require 'ert)
 (require 'gptel-ui)
 
+(defvar gptel-prompt-prefix-alist)
+(defvar gptel-response-prefix-alist)
+(defvar gptel-tool-call-actions-map)
+
 (defmacro gptel-ui-render-test--buffer (&rest body)
   "Run BODY in a disposable chat with predictable prefixes."
   (declare (indent 0))
@@ -35,6 +39,17 @@
     (should (equal undo buffer-undo-list))
     (should (eq modified (buffer-modified-p)))
     (should (= point (point)))))
+
+(ert-deftest gptel-ui-render-copy-after-edit-keeps-changed-prefix ()
+  (gptel-ui-render-test--buffer
+    (insert "@assistant\n" (propertize "Reply." 'gptel 'response))
+    (gptel-ui-mode 1)
+    (goto-char (point-min))
+    (should (get-char-property (point) 'gptel-ui-copy-prefix))
+    (insert "Edited ")
+    (should gptel-ui--dirty-start)
+    (should (equal (filter-buffer-substring (point-min) (point-max))
+                   "Edited @assistant\nReply."))))
 
 (ert-deftest gptel-ui-render-append-reuses-prefix-at-both-scales ()
   (dolist (count '(100 1000))

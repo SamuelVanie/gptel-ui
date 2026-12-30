@@ -8,6 +8,9 @@
 (require 'ert)
 (require 'gptel-ui)
 
+(defvar gptel-prompt-prefix-alist)
+(defvar gptel-response-prefix-alist)
+
 (defmacro gptel-ui-blocks-test--buffer (&rest body)
   "Run BODY in a disposable chat with no speaker prefixes."
   (declare (indent 0))

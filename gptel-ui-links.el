@@ -206,7 +206,15 @@ From the keyboard, select among links when point is inside a rendered table."
     ;; Rebuild report boundaries after pending edits, including edits in a
     ;; different view of the same text, before trusting the link at point.
     (when (bound-and-true-p gptel-ui--dirty-start)
-      (gptel-ui-refresh))
+      (gptel-ui-refresh)
+      ;; A mouse event keeps the old display string even after the table or
+      ;; Markdown link has been replaced.  Check the same displayed cell.
+      (when display-target
+        (let ((current (get-char-property (point) 'display)))
+          (unless (and (stringp current) (< (cdr display) (length current))
+                       (equal display-target
+                              (get-text-property (cdr display) 'gptel-ui-link current)))
+            (user-error "Chat link changed.  Choose it again")))))
     (let ((target
          (or display-target
              (get-text-property (point) 'gptel-ui-link)

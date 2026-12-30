@@ -484,6 +484,10 @@ rendered response prefixes and copied role metadata are omitted; the
 transcript and ordinary markup remain untouched."
   (if (or (not gptel-ui-mode) gptel-ui--source delete)
       (funcall function beg end delete)
+    ;; A prefix overlay can expand over newly inserted text before the
+    ;; coalesced refresh.  Never drop edited prose from the user's copy.
+    (when (and gptel-ui--dirty-start (< gptel-ui--dirty-start (max beg end)))
+      (gptel-ui-refresh))
     (let ((start (min beg end)) (limit (max beg end)) ranges pieces)
       (dolist (ov gptel-ui--overlays)
         (when (and (overlay-buffer ov) (overlay-get ov 'gptel-ui-copy-prefix))

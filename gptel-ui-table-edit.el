@@ -9,6 +9,8 @@
 
 (require 'cl-lib)
 
+(declare-function gptel-ui-refresh "gptel-ui" (&rest _))
+
 (defvar-local gptel-ui-table-edit--bounds nil
   "Pair of markers delimiting the original table in the chat.")
 (defvar-local gptel-ui-table-edit--original nil
@@ -45,6 +47,8 @@ In the table editor, \\<gptel-ui-table-edit-mode-map>\\[gptel-ui-table-edit-fini
 Use \\[gptel-ui-table-edit-cancel] to discard the draft and return."
   (interactive (list (when (mouse-event-p last-input-event) last-input-event)))
   (when event (mouse-set-point event))
+  ;; A pending edit may have split the table or removed its separator.
+  (when (bound-and-true-p gptel-ui--dirty-start) (gptel-ui-refresh))
   (let ((table (cl-find-if (lambda (ov) (overlay-get ov 'gptel-ui-table))
                            (overlays-at (point)))))
     (unless table (user-error "No rendered table at point"))
