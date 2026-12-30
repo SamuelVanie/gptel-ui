@@ -92,7 +92,10 @@ Choose a target by name, project, reason and age. The oldest request is
 the default. An age labeled **seen** starts when Atelier first observed
 the request. Selecting a request takes you to its native controls and
 leaves the decision open. Use `M-x quit-window` to return to your original
-position.
+position. When a question is already visible, the picker selects its
+window and leaves the conversation in place. On Emacs 31 and newer,
+quitting a decision in an existing popup restores its position first.
+A second quit in that popup follows its original return path.
 
 The picker includes gptel approvals. Recent versions of Agent add waiting
 questions, file reviews and discussions with held messages. Runner adds

@@ -181,6 +181,58 @@
         (should (eq (current-buffer) origin))
         (should (= (point) 8))))))
 
+(ert-deftest gptel-ui-attention-in-place-popup-keeps-its-quit-path ()
+  (gptel-ui-attention-test--with-buffers
+    (let ((parent (selected-window)))
+      (pop-to-buffer worker '(display-buffer-pop-up-window))
+      (goto-char 5)
+      (let ((popup (selected-window))
+            (restore (window-parameter nil 'quit-restore)))
+        (should (eq (cadr restore) 'window))
+        (gptel-ui-attention-test--approval worker 14)
+        (gptel-ui-attention-test--choose "approval")
+        (should (= (point) 14))
+        (quit-window)
+        (should (eq popup (selected-window)))
+        (should (= (point) 5))
+        (when (>= emacs-major-version 31)
+          (should (equal (window-parameter popup 'quit-restore) restore))
+          (quit-window)
+          (should-not (window-live-p popup))
+          (should (eq parent (selected-window)))
+          (should (= (point) 8)))))))
+
+(ert-deftest gptel-ui-attention-returns-from-reused-draft-popup ()
+  (gptel-ui-attention-test--with-buffers
+    (let ((parent (selected-window)))
+      (pop-to-buffer worker '(display-buffer-pop-up-window))
+      (goto-char 5)
+      ;; The decision starts in a third window.  Native reuse can overwrite
+      ;; the popup's original parent with this window.
+      (let ((popup (selected-window))
+            (editor (split-window parent nil 'right)))
+        (select-window editor)
+        (switch-to-buffer questions)
+        (insert "Some edits")
+        (goto-char 6)
+        (setq discussions
+              (list (list :id "draft" :kind 'draft :buffer worker :label "Inbox"
+                          :visit (lambda () (pop-to-buffer worker) (goto-char 16)))))
+        (gptel-ui-attention-test--choose "draft")
+        (should (eq (selected-window) popup))
+        (should (= (point) 16))
+        (quit-window)
+        (should (window-live-p popup))
+        (should (eq (selected-window) editor))
+        (should (= (point) 6))
+        (should (= (window-point popup) 5))
+        (when (>= emacs-major-version 31)
+          (select-window popup)
+          (quit-window)
+          (should-not (window-live-p popup))
+          (should (eq parent (selected-window)))
+          (should (= (point) 8)))))))
+
 (ert-deftest gptel-ui-attention-survives-missing-broken-and-invalid-providers ()
   (gptel-ui-attention-test--with-buffers
     (cl-letf (((symbol-function 'gptel-agent-waiting-question-buffers) nil)

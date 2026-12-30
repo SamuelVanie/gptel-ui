@@ -182,16 +182,32 @@ POLLING allows reuse of cached native approvals."
                           "[[:cntrl:]]+" " " (substring-no-properties label))
                          item)))
 
+(defvar gptel-ui-attention--popup-returns (make-hash-table :test #'eq :weakness 'key)
+  "Temporary return records owned by existing popups, without retaining them.")
+
+(defun gptel-ui-attention--popup-deletable-p (window _frame)
+  "Let WINDOW restore a pending decision visit before deleting its popup.
+Emacs checks for implicit popup deletion before using `quit-restore-prev'.
+Only veto while our exact return record is still installed.  Agent removes
+a question from its waiting list before closing the form on dismissal."
+  (let* ((record (window-parameter window 'quit-restore-prev))
+         (kind (gethash record gptel-ui-attention--popup-returns)))
+    (or (not kind)
+        (not (eq (nth 3 record) (window-buffer window)))
+        (and (eq kind 'question)
+             (not (memq (window-buffer window) (gptel-ui-attention--questions)))))))
+
 (defun gptel-ui-attention--visit (item)
   "Visit ITEM, retaining the source position for `quit-window'."
   (let* ((origin (selected-window))
          (positions
           (mapcar (lambda (window)
                     (with-current-buffer (window-buffer window)
-                      (list window (window-parameter window 'quit-restore)
+                      ;; Reusing a popup can mutate its return window in place.
+                      (list window (copy-sequence (window-parameter window 'quit-restore))
                             (current-buffer) (window-start window)
                             (copy-marker (window-point window)))))
-                  (window-list nil 'no-minibuffer))))
+                  (window-list-1 nil 'no-minibuffer 'visible))))
     (funcall (plist-get item :visit))
     ;; Providers may switch buffers directly or select an existing window.
     ;; Keep a native popup's own restoration instructions for new windows.
@@ -200,11 +216,20 @@ POLLING allows reuse of cached native approvals."
                 (previous (cddr saved))
                 ((window-live-p origin))
                 ((buffer-live-p (car previous))))
-      (set-window-parameter
-       ;; Emacs 31+ can preserve an existing popup's own return path.
-       window (if (and (>= emacs-major-version 31) (cadr saved))
-                  'quit-restore-prev 'quit-restore)
-       (list 'other previous origin (window-buffer window))))))
+      (let* ((buffer (window-buffer window))
+             (restore (cadr saved))
+             (nested (and (>= emacs-major-version 31) restore))
+             (record (list 'other previous origin buffer)))
+        (when (and nested (eq buffer (car previous))
+                   (eq buffer (nth 3 restore)) (memq (cadr restore) '(window frame)))
+          (set-window-parameter window 'quit-restore restore)
+          (puthash record (if (eq (plist-get item :id) buffer) 'question 'visit)
+                   gptel-ui-attention--popup-returns)
+          (with-current-buffer buffer
+            (add-hook 'window-deletable-functions
+                      #'gptel-ui-attention--popup-deletable-p nil t)))
+        (set-window-parameter window (if nested 'quit-restore-prev 'quit-restore)
+                              record)))))
 
 ;;;###autoload
 (defun gptel-ui-next-decision ()
