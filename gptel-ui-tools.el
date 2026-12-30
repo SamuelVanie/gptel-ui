@@ -301,13 +301,15 @@ Return (PLIST . POSITION) where POSITION ends the serialized metadata."
 
 (defun gptel-ui-tools--summary (info metadata)
   "Return (NAME SUMMARY INPUT) from fence INFO and parsed METADATA.
-INPUT is nil when only the fence supplies a description."
+INPUT is nil for a fence alone or when displaying the original arguments."
   ;; The Lisp reader can restore text properties on serialized strings.
   ;; Keep display substitutions and keymaps out of both the header and body.
   (let* ((name (and metadata (substring-no-properties (plist-get (car metadata) :name))))
          (args (plist-get (car metadata) :args))
          (large (plist-get (car metadata) :large))
-         (input (and metadata (not large)
+         ;; Leave Canvas source in its native fold.  Never copy app HTML
+         ;; or potentially private arguments into display properties.
+         (input (and metadata (not large) (not (equal name "Canvas"))
                      (substring-no-properties (gptel-ui-tools--input args))))
          (summary (if large "Large input · expand for source" (and args input))))
     (unless metadata

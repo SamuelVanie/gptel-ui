@@ -241,7 +241,8 @@ After an abort CLOSE-BEG is nil and END stops before the next prompt."
 (defun gptel-ui--blocks ()
   "Give code, quotations and native tools distinct visual treatments."
   (goto-char (point-min))
-  (let ((case-fold-search t) (role-end (point-min)))
+  (let ((case-fold-search t) (role-end (point-min))
+        (gptel-ui-canvas--references (make-hash-table :test #'equal)))
     (while (re-search-forward
             "^[ \t]*\\(```+\\|~~~+\\|#\\+begin_\\([[:alnum:]_]+\\)\\)\\([^\n]*\\)$" nil t)
       (let* ((beg (line-beginning-position))

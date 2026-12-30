@@ -18,6 +18,10 @@
 (declare-function gptel-agent-canvas-visit "gptel-agent-canvas" (id &optional display))
 (declare-function gptel-canvas-history "gptel-canvas" (id number))
 (declare-function gptel-canvas--choose-version "gptel-canvas" (id prompt))
+(declare-function gptel-ui-refresh "gptel-ui" (&rest ignored))
+
+(defvar gptel-ui-canvas--references nil
+  "Reference cache bound only while rendering one chat's tool blocks.")
 
 (defun gptel-ui-canvas--reference (id)
   "Ask Agent to identify ID in this chat, tolerating absent or older hosts."
@@ -29,6 +33,18 @@
         (when (and (equal (plist-get ref :id) id)
                    (stringp (plist-get ref :title))
                    (memq (plist-get ref :status) '(online offline saved unavailable)))
+          ref)))))
+
+(defun gptel-ui-canvas--render-reference (id)
+  "Resolve ID at most once per rendering pass, even for closed saved apps.
+Agent may need to read a complete saved file for its title.  Activation
+always uses a fresh `gptel-ui-canvas--reference' lookup."
+  (when (stringp id)
+    (if (not gptel-ui-canvas--references)
+        (gptel-ui-canvas--reference id)
+      (let ((ref (gethash id gptel-ui-canvas--references 'missing)))
+        (if (eq ref 'missing)
+            (puthash id (gptel-ui-canvas--reference id) gptel-ui-canvas--references)
           ref)))))
 
 (defun gptel-ui-canvas--result-id (args result)
@@ -74,7 +90,7 @@ or other free-form text for the ID."
                                                     (point) limit))))
                       (id (gptel-ui-canvas--result-id (plist-get (car metadata) :args)
                                                       result)))
-            (gptel-ui-canvas--reference id)))))))
+            (gptel-ui-canvas--render-reference id)))))))
 
 (defun gptel-ui-canvas--title (title)
   "Return plain TITLE on one line, omitting URLs and host credentials."
@@ -128,6 +144,14 @@ With prefix EXTERNAL, open a view in the external browser."
                (id (and card (overlay-get card 'gptel-ui-canvas-id)))
                (action (and card (overlay-get card 'gptel-ui-canvas-action))))
           (unless id (user-error "No Canvas action here"))
+          ;; An edit or a new approval may have overtaken the renderer's
+          ;; timer.  Never let a click on the previous row change targets.
+          (when (bound-and-true-p gptel-ui--dirty-start)
+            (gptel-ui-refresh))
+          (unless (and (equal id (get-char-property at 'gptel-ui-canvas-id))
+                       (eq action (get-char-property at 'gptel-ui-canvas-action))
+                       (not (get-char-property at 'gptel-tool)))
+            (user-error "Canvas card changed.  Choose it again"))
           (gptel-ui-canvas--check id)
           (pcase action
             ('history
