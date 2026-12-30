@@ -231,6 +231,17 @@ When non-nil, PROMPT-START marks the visible prompt within the dispatch area."
                 (should (= (gptel-ui-tools--approval-position dispatch) 4)))
             (kill-buffer view)))))))
 
+(ert-deftest gptel-ui-tools-refuse-an-approval-that-expired-during-selection ()
+  (let ((gptel-tool-call-actions-map (make-sparse-keymap))
+        (origin (window-buffer)))
+    (with-temp-buffer
+      (insert "pending")
+      (let ((prompt (gptel-ui-tools-test--approval (current-buffer) 1 (point-max))))
+        (delete-overlay prompt)
+        (should-error (gptel-ui-tools-visit-approval prompt (list prompt))
+                      :type 'user-error)
+        (should (eq (window-buffer) origin))))))
+
 (ert-deftest gptel-ui-tools-cycle-prompts-across-buffers-and-wrap ()
   (let ((gptel-tool-call-actions-map (make-sparse-keymap))
         (first (generate-new-buffer " *ui-approval-a*"))
