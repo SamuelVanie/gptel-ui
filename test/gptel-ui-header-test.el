@@ -24,6 +24,14 @@
         (should (eq header-line-format custom))
         (should-not gptel-ui--timer)))))
 
+(ert-deftest gptel-ui-header-respects-replacement-of-nonnative-header ()
+  (with-temp-buffer
+    (setq-local header-line-format '("Project"))
+    (gptel-ui-mode 1)
+    (setq-local header-line-format '("Replacement"))
+    (gptel-ui-mode -1)
+    (should (equal header-line-format '("Replacement")))))
+
 (ert-deftest gptel-ui-header-compact-preserves-status-and-native-identity ()
   (with-temp-buffer
     (let* ((gptel-mode t)

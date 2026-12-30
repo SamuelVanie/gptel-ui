@@ -930,15 +930,40 @@ Only changed approval intervals in that buffer need a coalesced refresh."
                 (list '(:eval (gptel-ui--header)) header-line-format)))
   (setq gptel-ui--installed-header header-line-format))
 
-(defun gptel-ui--restore-header-status ()
-  "Restore native status only while the view still owns the header."
-  (when gptel-ui--native-header
-    (if (eq header-line-format gptel-ui--installed-header)
-        (setf (nth 1 gptel-ui--native-header) (nth 1 header-line-format))
-      ;; Disabling gptel first restores its pre-chat header.  Don't put
-      ;; the saved native header back over it when the view shuts down.
-      (setq gptel-ui--saved (assq-delete-all 'header-line-format gptel-ui--saved))))
-  (setq gptel-ui--native-header nil gptel-ui--installed-header nil))
+(defun gptel-ui--restore-settings (&optional clone)
+  "Restore the buffer's presentation, isolating mutable settings in a CLONE."
+  ;; Remove only our local wrapper, keeping filters added since setup.
+  (remove-function (local 'filter-buffer-substring-function) #'gptel-ui--filter-copy)
+  (when gptel-ui--face-cookie
+    (when clone
+      ;; Face-remap removal mutates the entry's list spine.  Retain its spec
+      ;; identities for the cookie while making that spine private first.
+      (setq-local face-remapping-alist
+                  (mapcar (lambda (entry)
+                            (cons (car entry)
+                                  (if (consp (cdr entry)) (copy-sequence (cdr entry))
+                                    (cdr entry))))
+                          face-remapping-alist)))
+    (face-remap-remove-relative gptel-ui--face-cookie)
+    (setq gptel-ui--face-cookie nil))
+  (pcase-dolist (`(,var ,local ,value) gptel-ui--saved)
+    (cond
+     ;; Disabling gptel first, or another mode replacing the header, ends
+     ;; our ownership.  Never reinstate a stale native or custom header.
+     ((and (eq var 'header-line-format)
+           (not (eq header-line-format gptel-ui--installed-header)))
+      (when (and clone (consp header-line-format))
+        (setq-local header-line-format (copy-sequence header-line-format))))
+     ((not local) (kill-local-variable var))
+     (t
+      (when (eq var 'header-line-format)
+        ;; Copy only the header spine.  Keep the identities of embedded
+        ;; selectors and closures, and update status only in this buffer.
+        (when (and clone (consp value)) (setq value (copy-sequence value)))
+        (when gptel-ui--native-header
+          (setf (nth 1 value) (nth 1 header-line-format))))
+      (set (make-local-variable var) value))))
+  (setq gptel-ui--saved nil gptel-ui--native-header nil gptel-ui--installed-header nil))
 
 (defun gptel-ui--margins ()
   "Give every window displaying the current buffer a comfortable measure."
@@ -1262,20 +1287,13 @@ Use `gptel-ui-toggle-source' to view or edit the raw source."
         (gptel-ui-refresh)
         ;; Restored chats receive role properties after gptel-mode-hook.
         (gptel-ui--schedule))
-    (gptel-ui--restore-header-status)
     (gptel-ui--cleanup)
-    (remove-function (local 'filter-buffer-substring-function) #'gptel-ui--filter-copy)
     (gptel-ui--remove-local-hooks)
-    (when gptel-ui--face-cookie
-      (face-remap-remove-relative gptel-ui--face-cookie)
-      (setq gptel-ui--face-cookie nil))
-    (dolist (saved gptel-ui--saved)
-      (if (nth 1 saved) (set (make-local-variable (car saved)) (nth 2 saved))
-        (kill-local-variable (car saved))))
+    (gptel-ui--restore-settings)
     (dolist (entry gptel-ui--window-margins)
       (when (and (window-live-p (car entry)) (eq (window-buffer (car entry)) (current-buffer)))
         (set-window-margins (car entry) (cadr entry) (cddr entry))))
-    (setq gptel-ui--saved nil gptel-ui--window-margins nil)
+    (setq gptel-ui--window-margins nil)
     (when (and gptel-ui--highlight-was-on (bound-and-true-p gptel-mode))
       (gptel-highlight-mode 1))
     (setq gptel-ui--highlight-was-on nil)))
@@ -1309,52 +1327,20 @@ Use `gptel-ui-toggle-source' to view or edit the raw source."
     (unless (gethash (or (buffer-base-buffer) (current-buffer)) gptel-ui--text-views)
       (remove-hook 'after-change-functions #'gptel-ui--text-changed t)))
   (when gptel-ui-mode
-    (let ((saved gptel-ui--saved)
-          (header (nth 2 (assq 'header-line-format gptel-ui--saved))))
-      ;; Only the header's mutable spine needs copying.  Keep the identities
-      ;; of native info segments and embedded function closures intact.
-      (when (consp header) (setq header (copy-sequence header)))
-      ;; The saved native header can lag behind the displayed status.  Update
-      ;; only the clone's copy, never the source's saved header cons cells.
-      (when (and gptel-ui--native-header
-                 (eq header-line-format gptel-ui--installed-header))
-        (setf (nth 1 header) (nth 1 header-line-format)))
-      ;; These locals were copied by reference.  Do not disable the mode or
-      ;; run its cleanup before dropping the source's overlays and timer.
-      (setq gptel-ui-mode nil
-            gptel-ui--clone-state (list gptel-ui--highlight-was-on)
-            gptel-ui--overlays nil gptel-ui--timer nil
-            gptel-ui--render-cache nil gptel-ui--dirty-start nil
-            gptel-ui--saved nil gptel-ui--window-margins nil
-            gptel-ui--native-header nil gptel-ui--installed-header nil
-            gptel-ui--excluded nil gptel-ui--indexed-ranges nil
-            gptel-ui--range-index [] gptel-ui--turns nil
-            gptel-ui--tool-starts nil gptel-ui--tool-response-starts nil
-            gptel-ui--expanded-reports (copy-sequence gptel-ui--expanded-reports))
-      ;; Face-remap removal mutates the entry's list spine.  Retain its spec
-      ;; identities for the cookie while making that spine private first.
-      (setq-local face-remapping-alist
-                  (mapcar (lambda (entry)
-                            (cons (car entry)
-                                  (if (consp (cdr entry)) (copy-sequence (cdr entry))
-                                    (cdr entry))))
-                          face-remapping-alist))
-      (when gptel-ui--face-cookie
-        (face-remap-remove-relative gptel-ui--face-cookie))
-      (setq gptel-ui--face-cookie nil)
-      ;; Remove only our local wrapper, keeping filters added since setup.
-      (remove-function (local 'filter-buffer-substring-function) #'gptel-ui--filter-copy)
-      (dolist (entry saved)
-        (if (nth 1 entry)
-            (set (make-local-variable (car entry))
-                 (if (eq (car entry) 'header-line-format) header (nth 2 entry)))
-          (kill-local-variable (car entry))))
-      ;; add-hook/remove-hook may edit these lists while the clone is alive.
-      (dolist (hook '(after-change-functions gptel-post-stream-hook
-                      gptel-post-response-functions kill-buffer-hook
-                      change-major-mode-hook))
-        (when (local-variable-p hook)
-          (set hook (copy-sequence (symbol-value hook))))))))
+    ;; Drop the source's overlays and timer before clearing the copied state.
+    (setq gptel-ui-mode nil
+          gptel-ui--clone-state (list gptel-ui--highlight-was-on)
+          gptel-ui--overlays nil gptel-ui--timer nil
+          gptel-ui--window-margins nil
+          gptel-ui--expanded-reports (copy-sequence gptel-ui--expanded-reports))
+    (gptel-ui--clear)
+    (gptel-ui--restore-settings t)
+    ;; add-hook/remove-hook may edit these lists while the clone is alive.
+    (dolist (hook '(after-change-functions gptel-post-stream-hook
+                    gptel-post-response-functions kill-buffer-hook
+                    change-major-mode-hook))
+      (when (local-variable-p hook)
+        (set hook (copy-sequence (symbol-value hook)))))))
 
 (defun gptel-ui--with-inline-prompt (open &rest args)
   "Call OPEN with ARGS while identifying its new indirect buffer as a prompt."
