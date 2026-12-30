@@ -11,6 +11,7 @@
 ;;; Code:
 
 (require 'gptel-ui-compat)
+(require 'gptel-ui-canvas)
 
 (require 'cl-lib)
 (require 'subr-x)
@@ -320,17 +321,21 @@ INPUT is nil when only the fence supplies a description."
                           "[\n\r\t ]+" " " (gptel-ui-tools--shorten (or summary "") 160))))
           input)))
 
-(defun gptel-ui-tools--caption (name summary folded)
-  "Fit the tool NAME and SUMMARY in a header reflecting FOLDED state."
+(defun gptel-ui-tools--width ()
+  "Available header width in columns, leaving space for the fold marker."
   (let* ((windows (get-buffer-window-list (current-buffer) nil t))
          (columns (if windows
                       (cl-loop for window in windows minimize
                                (/ (window-body-width window t)
                                   (max 1 (window-font-width window 'gptel-ui-tool-header))))
-                    (window-body-width)))
-         (caption (concat "  " (if folded "▸" "▾") "  TOOL  ·  " name
-                          (unless (string-empty-p summary) (concat "   " summary)))))
-    (propertize (truncate-string-to-width caption (max 12 (- columns 5)) nil nil "…")
+                    (window-body-width))))
+    (max 12 (- columns 5))))
+
+(defun gptel-ui-tools--caption (name summary folded)
+  "Fit the tool NAME and SUMMARY in a header reflecting FOLDED state."
+  (let ((caption (concat "  " (if folded "▸" "▾") "  TOOL  ·  " name
+                         (unless (string-empty-p summary) (concat "   " summary)))))
+    (propertize (truncate-string-to-width caption (gptel-ui-tools--width) nil nil "…")
                 'face 'gptel-ui-tool-header)))
 
 (defun gptel-ui-tools-toggle (&optional event)
@@ -392,7 +397,26 @@ approval overlays remain untouched.  The caller owns the returned overlays."
                 (overlay-put header 'mouse-face 'highlight)
                 (overlay-put header 'help-echo
                              (concat name "  " summary
-                                     "\nRET or click: expand/collapse native tool details")))
+                                     "\nRET or click: expand/collapse native tool details"))
+                ;; Give each link its own source position so keyboard users
+                ;; can move across the folded header with ordinary C-f.
+                (when-let* (((equal name "Canvas"))
+                            (prefix (if folded "  ▸ Canvas  " "  ▾ Canvas  "))
+                            (actions (gptel-ui-canvas-actions
+                                      body-beg body-end metadata
+                                      (- (gptel-ui-tools--width) (length prefix))))
+                            (pos (- opening-end (length actions)))
+                            ((> pos beg)))
+                  (move-overlay header beg pos)
+                  (overlay-put header 'display (propertize prefix 'face 'gptel-ui-tool-header))
+                  (pcase-dolist (`(,id ,action ,label ,hint) actions)
+                    (decorate pos (1+ pos)
+                              'display (propertize label 'face '(link gptel-ui-tool-header))
+                              'invisible (overlay-get header 'invisible)
+                              'priority 25 'mouse-face 'highlight 'help-echo hint
+                              'keymap gptel-ui-canvas-map
+                              'gptel-ui-canvas-id id 'gptel-ui-canvas-action action)
+                    (cl-incf pos))))
               (when (< body-beg body-end)
                 (decorate body-beg body-end 'face 'gptel-ui-tool-body
                           'line-prefix "   │  " 'wrap-prefix "   │  " 'priority 2))

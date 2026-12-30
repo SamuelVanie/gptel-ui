@@ -97,6 +97,35 @@ the checkout has disappeared or been replaced, following a relative link
 reports the unavailable worktree. This also applies to older Agent versions
 that lack event verification.
 
+### Canvas beside the chat
+
+With a recent `gptel-agent`, a successful Canvas call can show one line
+with the app title, connection state and actions. Click **Canvas** or
+press `RET` on the fold arrow to inspect the native tool details. Move
+forward to the title for the actions.
+
+| Action | How |
+| --- | --- |
+| Reuse or open a WebKit view beside the chat | `RET` on the title or **Open beside** |
+| Use the external browser, including on systems without WebKit | `C-u RET` on the title or **Browser** |
+| Read a saved version without running it | **History** on a generated app |
+| Open an additional view | `M-x gptel-canvas-new-view` |
+| Return from WebKit to the chat | `C-c r` or `M-x gptel-canvas-return` |
+
+The card uses Agent's lookup in the current chat and checks it again
+when you act. A disconnected app has no recent browser connection.
+A closed saved app opens standalone. If the card says **needs attachment**,
+check the library and use `M-x gptel-agent-canvas-attach` if appropriate.
+Rendering and following cards never enable tools or grant Runner access.
+Use `M-x gptel-ui-refresh` to recheck status.
+
+Ordinary folds remain available without Agent, for failed or ambiguous
+calls, and for results larger than 65,536 characters. Large **inputs**
+such as generated HTML can still have a card. Atelier never needs the
+private launch URL or browser key.
+
+### Tables and source text
+
 The table editor opens just the pipe-delimited table in the same window.
 Drag to select text, or set the mark with `C-SPC`, move point, and copy with
 `M-w`. Press `C-c C-c` to apply edits and return to the chat, or `C-c C-k`
