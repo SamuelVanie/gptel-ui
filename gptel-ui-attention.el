@@ -54,13 +54,6 @@ the first Atelier view opens.  The picker always requests fresh data."
           source))
       buffer))
 
-(defun gptel-ui-attention--kind (kind)
-  "Normalize KIND for matching native requests to Runner records."
-  (pcase kind
-    ((or 'approval 'tool-approval) 'approval)
-    ((or 'question 'questions 'question-batch) 'question)
-    (_ kind)))
-
 (defun gptel-ui-attention--additional (native)
   "Collect provider entries beyond NATIVE prompts, merging known times."
   (let ((ids (make-hash-table :test #'equal))
@@ -80,8 +73,11 @@ the first Atelier view opens.  The picker always requests fresh data."
                     (id (plist-get item :id))
                     (key (cons provider id))
                     ((not (gethash key ids)))
-                    (kind (gptel-ui-attention--kind (plist-get item :kind)))
-                    ((symbolp kind))
+                    (request-kind (plist-get item :kind))
+                    ((symbolp request-kind))
+                    ;; Runner names the raw request tool-approval and the
+                    ;; corresponding decision approval.
+                    (kind (if (eq request-kind 'tool-approval) 'approval request-kind))
                     ((stringp (plist-get item :label)))
                     ((functionp (plist-get item :visit))))
           (puthash key t ids)
@@ -244,18 +240,22 @@ Visit its native controls without answering.  Use `quit-window' to return."
       (unless item (user-error "No matching decision"))
       (gptel-ui-attention--visit item))))
 
-(defun gptel-ui-attention--click (event)
-  "Visit a pending decision from the header clicked by EVENT."
+(defun gptel-ui-attention--click (event &optional action)
+  "Run ACTION or the decision picker from the header clicked by EVENT."
   (interactive "e")
   (let ((window (posn-window (event-start event))))
     (when (window-live-p window) (select-window window)))
-  (gptel-ui-next-decision))
+  (funcall (or action #'gptel-ui-next-decision)))
+
+(defun gptel-ui-attention--header-map (command)
+  "Bind COMMAND to mouse clicks on a decision indicator in the header."
+  (let ((map (make-sparse-keymap)))
+    (define-key map [header-line mouse-1] command)
+    (define-key map [mouse-1] command)
+    map))
 
 (defvar gptel-ui-attention--map
-  (let ((map (make-sparse-keymap)))
-    (define-key map [header-line mouse-1] #'gptel-ui-attention--click)
-    (define-key map [mouse-1] #'gptel-ui-attention--click)
-    map))
+  (gptel-ui-attention--header-map #'gptel-ui-attention--click))
 
 (defun gptel-ui-attention-header (&optional native)
   "Show the cached count alongside any NATIVE approval or question count."

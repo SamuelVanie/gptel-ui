@@ -362,6 +362,21 @@
         (should (cl-some (lambda (ov) (overlay-get ov 'gptel-ui-table))
                         gptel-ui--overlays))))))
 
+(ert-deftest gptel-ui-render-respects-native-approval-map-across-cache-refresh ()
+  (gptel-ui-render-test--buffer
+    (insert "[link](https://example.test/)\n")
+    (goto-char (point-min))
+    (let ((gptel-tool-call-actions-map (make-sparse-keymap)))
+      (gptel-ui-mode 1)
+      (should (get-char-property (point) 'gptel-ui-link))
+      (let ((native (make-overlay (point-min) (point-max))))
+        (overlay-put native 'keymap gptel-tool-call-actions-map)
+        (gptel-ui-refresh)
+        (should-not (get-char-property (point) 'gptel-ui-link))
+        (delete-overlay native)
+        (gptel-ui-refresh)
+        (should (get-char-property (point) 'gptel-ui-link))))))
+
 (ert-deftest gptel-ui-render-approval-change-schedules-only-affected-buffer ()
   (gptel-ui-render-test--buffer
     (insert "https://example.com/preview\n")

@@ -192,12 +192,7 @@ after changing this option."
 
 (defun gptel-ui--skip-p (beg end)
   "Whether BEG through END overlaps code or native tool content."
-  (or (cl-some (lambda (ov)
-                 (and (overlay-get ov 'gptel-tool)
-                      (< (overlay-start ov) (overlay-end ov))
-                      (< (overlay-start ov) end)
-                      (> (overlay-end ov) beg)))
-               (overlays-in beg end))
+  (or (gptel-ui-tools--approval-p beg end)
       (let ((pos beg) found)
         (while (and (< pos end) (not found))
           (let ((role (get-text-property pos 'gptel)))
@@ -439,7 +434,7 @@ Replace the existing PREFIX string when present, otherwise insert a caption."
                    (not (gethash (point) prefix-starts))
                    (or (not (gptel-ui--excluded-p (point) (1+ (point))))
                        (and after-reply (get-char-property (point) 'gptel-ui-code-opening)))
-                   (not (cl-some (lambda (ov) (overlay-get ov 'gptel-tool))
+                   (not (cl-some #'gptel-ui-tools--approval-overlay-p
                                  (overlays-at (point)))))
               (push (list (point) next 'user) events)))))
         (setq pos next)))
@@ -689,8 +684,7 @@ never establishes an origin, even when it names an existing directory."
   "Return sorted nonempty pending approval intervals in the current buffer."
   (gptel-ui--sort-ranges
    (cl-loop for ov in (gptel-ui-tools--buffer-overlays)
-            when (and (overlay-get ov 'gptel-tool)
-                      (< (overlay-start ov) (overlay-end ov)))
+            when (gptel-ui-tools--approval-overlay-p ov)
             collect (cons (overlay-start ov) (overlay-end ov)))))
 
 (defun gptel-ui--render-approval-change (function &rest args)
@@ -738,15 +732,10 @@ Only changed approval intervals in that buffer need a coalesced refresh."
 (defun gptel-ui--header-next-approval (event)
   "Visit the next pending approval from the header clicked by EVENT."
   (interactive "e")
-  (let ((window (posn-window (event-start event))))
-    (when (window-live-p window) (select-window window)))
-  (gptel-ui-next-approval))
+  (gptel-ui-attention--click event #'gptel-ui-next-approval))
 
 (defvar gptel-ui--approval-header-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map [header-line mouse-1] #'gptel-ui--header-next-approval)
-    (define-key map [mouse-1] #'gptel-ui--header-next-approval)
-    map)
+  (gptel-ui-attention--header-map #'gptel-ui--header-next-approval)
   "Navigation from the pending-approval indicator.")
 
 (defun gptel-ui--cached-approvals ()
@@ -778,15 +767,10 @@ Only changed approval intervals in that buffer need a coalesced refresh."
 (defun gptel-ui--header-next-question (event)
   "Visit the next waiting question batch from the header clicked by EVENT."
   (interactive "e")
-  (let ((window (posn-window (event-start event))))
-    (when (window-live-p window) (select-window window)))
-  (gptel-agent-next-question))
+  (gptel-ui-attention--click event #'gptel-agent-next-question))
 
 (defvar gptel-ui--question-header-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map [header-line mouse-1] #'gptel-ui--header-next-question)
-    (define-key map [mouse-1] #'gptel-ui--header-next-question)
-    map)
+  (gptel-ui-attention--header-map #'gptel-ui--header-next-question)
   "Navigation from the waiting questions indicator.")
 
 (defun gptel-ui--question-header ()

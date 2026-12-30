@@ -64,21 +64,26 @@
             pos (next-single-property-change pos 'gptel nil end)))
     found))
 
+(defun gptel-ui-tools--approval-map-p (overlay)
+  "Whether OVERLAY has the native approval keymap."
+  (and (bound-and-true-p gptel-tool-call-actions-map)
+       (eq (overlay-get overlay 'keymap) gptel-tool-call-actions-map)))
+
+(defun gptel-ui-tools--approval-overlay-p (overlay)
+  "Whether OVERLAY covers source text reserved for native approval controls."
+  (and (or (overlay-get overlay 'gptel-tool)
+           (gptel-ui-tools--approval-map-p overlay))
+       (< (overlay-start overlay) (overlay-end overlay))))
+
 (defun gptel-ui-tools--approval-p (beg end)
   "Whether native approval controls overlap BEG through END."
-  (cl-some (lambda (ov)
-             (or (overlay-get ov 'gptel-tool)
-                 (and (boundp 'gptel-tool-call-actions-map)
-                      (eq (overlay-get ov 'keymap) gptel-tool-call-actions-map))))
-           (overlays-in beg end)))
+  (cl-some #'gptel-ui-tools--approval-overlay-p (overlays-in beg end)))
 
 (defun gptel-ui-tools--dispatch-overlay-p (overlay)
   "Whether OVERLAY carries the native tool approval actions."
   (and (overlay-buffer overlay)
        (overlay-get overlay 'gptel-tool)
-       (boundp 'gptel-tool-call-actions-map)
-       gptel-tool-call-actions-map
-       (eq (overlay-get overlay 'keymap) gptel-tool-call-actions-map)))
+       (gptel-ui-tools--approval-map-p overlay)))
 
 (defun gptel-ui-tools--approval-buffer (overlay)
   "Return the buffer where gptel displays the request for OVERLAY."

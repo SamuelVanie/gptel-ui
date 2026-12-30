@@ -69,6 +69,16 @@ INCOMPLETE omits the closing fence."
         (should (invisible-p beg))
         (should (invisible-p body-beg))))))
 
+(ert-deftest gptel-ui-tools-empty-keymap-and-empty-preview-do-not-block-folding ()
+  (with-temp-buffer
+    (let* ((arguments (gptel-ui-tools-test--insert))
+           (gptel-tool-call-actions-map nil)
+           (empty (make-overlay 2 2)))
+      (overlay-put empty 'gptel-tool '(pending))
+      (make-overlay 1 4)
+      (let ((header (car (apply #'gptel-ui-tools-render-block arguments))))
+        (should (eq (overlay-get header 'keymap) gptel-ui-tools-map))))))
+
 (ert-deftest gptel-ui-tools-preserve-spanning-native-approval-keymap ()
   (with-temp-buffer
     (org-mode)
