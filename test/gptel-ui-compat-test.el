@@ -11,6 +11,9 @@
 (require 'cl-lib)
 (require 'gptel-ui)
 
+(defvar gptel-prompt-prefix-alist)
+(defvar gptel-response-prefix-alist)
+
 (defconst gptel-ui-compat-test--directory
   (file-name-directory
    (directory-file-name
@@ -57,6 +60,14 @@
    '(should (= gptel-ui-width 81))
    '(should (= gptel-ui-table-width 47))))
 
+(ert-deftest gptel-ui-compat-current-customization-wins-over-legacy-setq ()
+  (gptel-ui-compat-test--fresh-emacs
+   '(setq gptel-runner-chat-width 73 gptel-runner-chat-table-width 44)
+   '(custom-set-variables '(gptel-ui-width 81) '(gptel-ui-table-width nil))
+   '(require 'gptel-ui)
+   '(should (= gptel-runner-chat-width 81))
+   '(should-not gptel-runner-chat-table-width)))
+
 (ert-deftest gptel-ui-compat-preserves-saved-faces-before-first-load ()
   (gptel-ui-compat-test--fresh-emacs
    '(custom-set-faces
@@ -80,6 +91,16 @@
      '(should-not (featurep 'gptel-runner))
      '(should-not (featurep 'gptel-runner-core))
      '(should-not (featurep 'gptel-runner-gptel)))))
+
+(ert-deftest gptel-ui-compat-table-loader-includes-link-actions ()
+  (gptel-ui-compat-test--fresh-emacs
+   '(require 'gptel-runner-chat-tables)
+   '(with-temp-buffer
+      (insert "| Link |\n| --- |\n| [manual](https://example.test/) |\n")
+      (gptel-runner-chat-tables-render (point-min) (point-max))
+      (goto-char (point-min))
+      (should (eq (key-binding (kbd "C-c C-o")) #'gptel-ui-links-open))
+      (should (commandp 'gptel-ui-links-open)))))
 
 (ert-deftest gptel-ui-compat-old-and-new-commands-share-one-mode ()
   (require 'gptel-runner-chat)

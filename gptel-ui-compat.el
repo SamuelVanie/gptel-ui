@@ -24,13 +24,21 @@
 (declare-function gptel-ui-tools-toggle "gptel-ui-tools" (&optional event))
 (declare-function gptel-ui-tools-render-block "gptel-ui-tools" (beg opening-end body-beg close-beg end info))
 
+(defun gptel-ui-compat--inherit (old new properties)
+  "Copy customization PROPERTIES from OLD that NEW does not already have."
+  (dolist (property properties)
+    (when (and (get old property) (not (get new property)))
+      (put new property (get old property)))))
+
 (defun gptel-ui-compat--variable-alias (old new)
   "Alias OLD variable to NEW, preserving settings saved before loading.
 An explicit customization of NEW takes precedence over the old name."
-  (dolist (property '(saved-value saved-variable-comment customized-value
-                     theme-value))
-    (when (and (get old property) (not (get new property)))
-      (put new property (get old property))))
+  ;; A saved customization can still be waiting for NEW's defcustom.
+  ;; Defvaralias would preempt it by initializing NEW from a legacy setq.
+  (if (get new 'saved-value)
+      (when (and (not (boundp new)) (boundp old)) (makunbound old))
+    (gptel-ui-compat--inherit
+     old new '(saved-value saved-variable-comment customized-value theme-value)))
   (defvaralias old new))
 
 (gptel-ui-compat--variable-alias 'gptel-runner-chat-width 'gptel-ui-width)
@@ -81,9 +89,8 @@ An explicit customization of NEW takes precedence over the old name."
 (defun gptel-ui-compat--face-alias (old new)
   "Alias OLD face to NEW, preserving customization made before loading.
 An explicit customization of NEW takes precedence over the old name."
-  (dolist (property '(saved-face saved-face-comment customized-face theme-face))
-    (when (and (get old property) (not (get new property)))
-      (put new property (get old property))))
+  (gptel-ui-compat--inherit
+   old new '(saved-face saved-face-comment customized-face theme-face))
   (define-obsolete-face-alias old new "0.1.0"))
 
 (gptel-ui-compat--face-alias 'gptel-runner-chat-user 'gptel-ui-user)

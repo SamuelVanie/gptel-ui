@@ -10,18 +10,9 @@
 
 ;;; Code:
 
-(require 'gptel-ui-compat)
-
+(require 'gptel-ui-links)
 (require 'cl-lib)
 (require 'subr-x)
-
-(declare-function gptel-ui-links-open "gptel-ui-links" (&optional event))
-(declare-function gptel-ui-links-render "gptel-ui-links"
-                  (start end &optional skip-p org-table-cell))
-(declare-function gptel-ui-links-string "gptel-ui-links"
-                  (label target))
-(declare-function gptel-ui-links--report-at "gptel-ui-links" (pos))
-(defvar gptel-ui-links--table-report)
 
 (autoload 'gptel-ui-edit-table "gptel-ui-table-edit" nil t)
 
@@ -133,22 +124,19 @@ This is a display-column limit, measured using the fixed-pitch table font."
   "Return display TEXT with unobtrusive inline markup."
   (let ((org-table-cell (derived-mode-p 'org-mode))
         (text (replace-regexp-in-string "<br[ \t]*/?>" " " text t t)))
-    (when (fboundp 'gptel-ui-links-render)
-      (setq text
-            (with-temp-buffer
-              (insert text)
-              (let ((position (point-min)) pieces)
-                (dolist (overlay (gptel-ui-links-render
-                                  (point-min) (point-max) nil org-table-cell))
-                  (push (buffer-substring-no-properties position (overlay-start overlay)) pieces)
-                  (push (or (overlay-get overlay 'display)
-                            (gptel-ui-links-string
-                             (buffer-substring-no-properties (overlay-start overlay)
-                                                             (overlay-end overlay))
-                             (overlay-get overlay 'gptel-ui-link))) pieces)
-                  (setq position (overlay-end overlay)))
-                (push (buffer-substring-no-properties position (point-max)) pieces)
-                (apply #'concat (nreverse pieces))))))
+    (with-temp-buffer
+      (insert text)
+      (let ((position (point-min)) pieces)
+        (dolist (overlay (gptel-ui-links-render (point-min) (point-max) nil org-table-cell))
+          (push (buffer-substring-no-properties position (overlay-start overlay)) pieces)
+          (push (or (overlay-get overlay 'display)
+                    (gptel-ui-links-string
+                     (buffer-substring-no-properties (overlay-start overlay)
+                                                     (overlay-end overlay))
+                     (overlay-get overlay 'gptel-ui-link))) pieces)
+          (setq position (overlay-end overlay)))
+        (push (buffer-substring-no-properties position (point-max)) pieces)
+        (setq text (apply #'concat (nreverse pieces)))))
     (setq text (replace-regexp-in-string "`\\([^`\n]+\\)`" "\\1" text))
     (setq text (replace-regexp-in-string "\\*\\*\\([^*\n]+\\)\\*\\*" "\\1" text))
     text))
@@ -330,8 +318,7 @@ owns these overlays; source text and its text properties remain untouched."
                    (alignment (and (cdr data)
                                    (gptel-ui-tables--separator (cdadr data))))
                    (gptel-ui-links--table-report
-                    (and alignment (fboundp 'gptel-ui-links--report-at)
-                         (gptel-ui-links--report-at beg))))
+                    (and alignment (gptel-ui-links--report-at beg))))
               ;; One table chooser must never mix links from two workspaces.
               (when (and alignment (not (and skip-p (funcall skip-p beg finish)))
                          (or (not gptel-ui-links--table-report)
