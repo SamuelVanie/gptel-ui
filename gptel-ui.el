@@ -745,20 +745,23 @@ Only changed approval intervals in that buffer need a coalesced refresh."
     map)
   "Navigation from the pending-approval indicator.")
 
-(defun gptel-ui--approval-header ()
-  "Return a clickable indicator for pending approvals in any conversation."
+(defun gptel-ui--cached-approvals ()
+  "Share live approval overlays between headers and automatic decision checks."
   (when gptel-ui--approval-cache-dirty
     (setq gptel-ui--approval-cache (gptel-ui-tools-pending-approvals)
           gptel-ui--approval-cache-dirty nil))
   ;; Buffer deletion and cancellation can remove overlays outside native
-  ;; approval commands.  Never keep a dead prompt visible in the header.
+  ;; approval commands.  Prune the short list even on a cache hit.
   (setq gptel-ui--approval-cache
-        (cl-remove-if-not #'gptel-ui-tools--pending-approval-p gptel-ui--approval-cache))
-  (when gptel-ui--approval-cache
-    (let* ((count (length gptel-ui--approval-cache))
+        (cl-remove-if-not #'gptel-ui-tools--pending-approval-p gptel-ui--approval-cache)))
+
+(defun gptel-ui--approval-header ()
+  "Return a clickable indicator for pending approvals in any conversation."
+  (when-let* ((approvals (gptel-ui--cached-approvals)))
+    (let* ((count (length approvals))
            (buffers (delete-dups
                      (mapcar (lambda (ov) (buffer-name (overlay-buffer ov)))
-                             gptel-ui--approval-cache))))
+                             approvals))))
       (propertize
        (format "  ! %d approval%s  " count (if (= count 1) "" "s"))
        'face 'gptel-ui-approval 'mouse-face 'highlight

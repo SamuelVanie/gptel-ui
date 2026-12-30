@@ -112,6 +112,51 @@
             (should (= scans 2))))
       (gptel-ui-mode -1))))
 
+(ert-deftest gptel-ui-header-shares-approval-scan-with-attention-polls ()
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (insert "Pending")
+      (let ((scans 0)
+            (gptel-ui-attention-refresh-interval 10)
+            (gptel-tool-call-actions-map (make-sparse-keymap))
+            approvals jobs)
+        (gptel-ui-mode 1)
+        (unwind-protect
+            (cl-letf (((symbol-function 'gptel-ui-tools-pending-approvals)
+                       (lambda () (cl-incf scans) approvals))
+                      ((symbol-function 'gptel-agent-waiting-question-buffers) nil)
+                      ((symbol-function 'gptel-agent-discussion-attention-items) nil)
+                      ((symbol-function 'gptel-runner-attention-items) nil))
+              (should-not (gptel-ui--approval-header))
+              (dotimes (_ 3) (gptel-ui-attention--refresh))
+              (should (= scans 1))
+              (let ((prompt (make-overlay (point-min) (point-max))))
+                (overlay-put prompt 'info (list :position (point-marker)))
+                (overlay-put prompt 'gptel-tool '(pending))
+                (overlay-put prompt 'keymap gptel-tool-call-actions-map)
+                (setq approvals (list prompt)
+                      jobs (list (list :id 1 :kind 'approval :label "Worker"
+                                       :buffer (current-buffer) :visit #'ignore)))
+                (gptel-ui--approvals-changed)
+                (cl-letf (((symbol-function 'gptel-runner-attention-items)
+                           (lambda () jobs)))
+                  (dotimes (_ 3) (gptel-ui-attention--refresh))
+                  (should (gptel-ui--approval-header))
+                  (should-not (gptel-ui-attention-header))
+                  ;; A prompt cancelled outside the advised commands must
+                  ;; stop suppressing the corresponding provider entry.
+                  (delete-overlay prompt)
+                  (setq approvals nil)
+                  (gptel-ui-attention--refresh)
+                  (should (gptel-ui-attention-header))
+                  (should-not (gptel-ui--approval-header))
+                  (should (= scans 2))))
+              ;; Explicit selection always checks all buffers immediately.
+              (should-error (gptel-ui-next-decision) :type 'user-error)
+              (should (= scans 3)))
+          (gptel-ui-mode -1))))))
+
 (ert-deftest gptel-ui-header-watches-until-last-view-closes ()
   (let ((first (generate-new-buffer " *ui-header-first*"))
         (second (generate-new-buffer " *ui-header-second*")))

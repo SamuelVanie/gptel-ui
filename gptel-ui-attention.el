@@ -14,6 +14,7 @@
 (require 'gptel-ui-tools)
 
 (declare-function gptel-agent--question-queue-source "gptel-agent-tools" (queue))
+(declare-function gptel-ui--cached-approvals "gptel-ui" ())
 (defvar gptel-agent--question-queue)
 
 (defcustom gptel-ui-attention-refresh-interval 10
@@ -93,9 +94,12 @@ the first Atelier view opens.  The picker always requests fresh data."
               (push copy extra))))))
     (nreverse extra)))
 
-(defun gptel-ui-attention--native ()
-  "Collect pending approvals and live question batches."
-  (let ((approvals (gptel-ui-tools-pending-approvals)) items)
+(defun gptel-ui-attention--native (&optional polling)
+  "Collect approvals and questions, using the header cache when POLLING."
+  (let ((approvals (if (and polling (fboundp 'gptel-ui--cached-approvals))
+                       (gptel-ui--cached-approvals)
+                     (gptel-ui-tools-pending-approvals)))
+        items)
     (dolist (prompt approvals)
       (let ((buffer (overlay-buffer prompt)))
         (push (list :id prompt :kind 'approval :buffer buffer :time nil
@@ -114,9 +118,10 @@ the first Atelier view opens.  The picker always requests fresh data."
             items))
     (nreverse items)))
 
-(defun gptel-ui-attention--collect ()
-  "Return live native and provider decisions without visiting any of them."
-  (let* ((native (gptel-ui-attention--native))
+(defun gptel-ui-attention--collect (&optional polling)
+  "Return live decisions without visiting them.
+POLLING allows reuse of cached native approvals."
+  (let* ((native (gptel-ui-attention--native polling))
          (extra (gptel-ui-attention--additional native))
          (now (float-time))
          (seen (make-hash-table :test #'equal))
@@ -244,7 +249,7 @@ Visit its native controls without answering.  Use `quit-window' to return."
              (cl-some (lambda (window)
                         (buffer-local-value 'gptel-ui-mode (window-buffer window)))
                       (window-list-1 nil 'no-minibuffer 'visible)))
-    (gptel-ui-attention--collect)))
+    (gptel-ui-attention--collect t)))
 
 (defun gptel-ui-attention-start ()
   "Schedule checks for additional decisions while Atelier is active."
