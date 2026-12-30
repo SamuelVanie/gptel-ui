@@ -62,7 +62,7 @@ requested app identifies such a call."
           ("read" (and object (stringp (gethash "html" object)) id))
           ("save" (and object (equal id (gethash "saved" object)) id))
           ("create" (and object (gethash "id" object)))
-          ((or "open" "actions" "inspect" "update" "edit" "restore" "patch")
+          ((or "open" "actions" "inspect" "screenshot" "update" "edit" "restore" "patch")
            (and object (equal id (gethash "id" object)) id)))))))
 
 (defun gptel-ui-canvas--result (beg end metadata)
