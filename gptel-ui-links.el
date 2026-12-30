@@ -21,6 +21,12 @@
 (declare-function org-element-property "org-element-ast" (property node &optional dflt force-undefer))
 (declare-function org-element-type "org-element-ast" (element &optional anonymous))
 (declare-function org-link-open-from-string "ol" (s &optional arg))
+(declare-function gptel-agent-discussion-report-directory "gptel-agent-discussion"
+                  (event-id discussion-id &optional beg))
+(declare-function gptel-ui-refresh "gptel-ui" (&rest _))
+
+(defvar gptel-ui-links--table-report nil
+  "Report overlay in the chat while rendering a table in a temporary buffer.")
 
 (defface gptel-ui-link
   '((t (:inherit link :underline t)))
@@ -76,7 +82,47 @@ Only HTTP(S) URLs and local file references are supported."
           (list :type 'file :path (if drive (subst-char-in-string ?\\ ?/ path) path)
                 :line line :column column)))))))
 
-(defun gptel-ui-links--resolve (path)
+(defun gptel-ui-links--report-at (pos)
+  "Return the report body overlay covering POS, including inside table cells."
+  (or gptel-ui-links--table-report
+      (cl-find-if (lambda (ov) (overlay-get ov 'gptel-ui-report-origin))
+                  (overlays-at pos))))
+
+(defun gptel-ui-links--report-call (function buffer event discussion beg)
+  "Ask Agent FUNCTION to verify EVENT and DISCUSSION at BEG in BUFFER's chat."
+  (when (and event discussion (buffer-live-p buffer) (fboundp function))
+    (ignore-errors
+      (save-match-data
+        (with-current-buffer (or (buffer-base-buffer buffer) buffer)
+          (save-excursion
+            (save-restriction
+              (widen)
+              (funcall function event discussion beg))))))))
+
+(defun gptel-ui-links--report-directory (report)
+  "Revalidate REPORT with Agent in the parent chat and return its local root."
+  (pcase (overlay-get report 'gptel-ui-report-origin)
+    (`(,event ,discussion ,beg)
+     (let ((dir (gptel-ui-links--report-call
+                 #'gptel-agent-discussion-report-directory (overlay-buffer report)
+                 event discussion beg)))
+       (and (stringp dir) (file-name-absolute-p dir)
+            (not (file-remote-p dir)) (file-directory-p dir) dir)))))
+
+(defun gptel-ui-links--resolve (path &optional visit)
+  "Resolve PATH at point, explaining unavailable worktrees on VISIT.
+Reports never fall back to a same-named file in the parent chat."
+  (if-let* (((not (file-name-absolute-p path)))
+            ((not (gptel-ui-links--drive-path-p path)))
+            (report (gptel-ui-links--report-at (point))))
+      (if-let* ((dir (gptel-ui-links--report-directory report)))
+          (let ((file (expand-file-name path dir)))
+            (unless (file-remote-p file) file))
+        (when visit
+          (user-error "Original discussion worktree unavailable or report unverified")))
+    (gptel-ui-links--resolve-in-chat path)))
+
+(defun gptel-ui-links--resolve-in-chat (path)
   "Resolve local PATH against the current chat or its project root."
   ;; A restored Windows transcript may be read on another system.  Never
   ;; reinterpret its drive as a project-relative directory named "C:".
@@ -103,9 +149,9 @@ Only HTTP(S) URLs and local file references are supported."
       ('web (browse-url (plist-get destination :url)))
       ('file
        (let ((file (gptel-ui-links--resolve
-                    (plist-get destination :path))))
+                    (plist-get destination :path) t)))
          (unless (and file (file-exists-p file))
-           (user-error "File not found in this chat's workspace: %s" target))
+           (user-error "File not found: %s" (or file target)))
          (find-file-other-window file)
          (when-let* ((line (plist-get destination :line)))
            (widen)
@@ -157,6 +203,10 @@ From the keyboard, select among links when point is inside a rendered table."
                                                  'gptel-ui-link
                                                  (car display)))))
     (when event (mouse-set-point event))
+    ;; Rebuild report boundaries after pending edits, including edits in a
+    ;; different view of the same text, before trusting the link at point.
+    (when (bound-and-true-p gptel-ui--dirty-start)
+      (gptel-ui-refresh))
     (let ((target
          (or display-target
              (get-text-property (point) 'gptel-ui-link)
@@ -250,8 +300,9 @@ RANGES is a vector of half-open (START . END) intervals."
                 (and (plist-get destination :line)
                      (not (string-prefix-p "*" target))
                      (not (string-match-p org-link-types-re target))
-                     (when-let* ((file (gptel-ui-links--resolve path)))
-                       (file-regular-p file)))))))))
+                     (or (gptel-ui-links--report-at (point))
+                         (when-let* ((file (gptel-ui-links--resolve path)))
+                           (file-regular-p file))))))))))
 
 (defun gptel-ui-links--org-rescan-start (start)
   "Return START or the line of an earlier possible Org bracket link opener."
@@ -341,25 +392,35 @@ The caller owns the returned overlays."
                (push ov overlays)))
            (add-link (begin finish target &optional label existing-only org-bracket)
              (unless (covered begin finish)
-               (let* ((destination (gptel-ui-links--destination target))
-                      (file (and existing-only
-                                 (eq (plist-get destination :type) 'file)
-                                 (gptel-ui-links--resolve
-                                  (plist-get destination :path)))))
-                 (cond
-                  ((and org-links org-bracket
-                        (not (gptel-ui-links--org-chat-target-p target destination)))
-                   ;; Keep unsupported protocols and remote references out
-                   ;; of the table chooser.  A custom ID starts with "#"
-                   ;; and intentionally has no chat destination.
-                   (if (and org-table-cell
-                            (or destination (string-prefix-p "#" target)))
-                       (decorate begin finish (cons 'org (concat "[[" target "]]")) label)
-                     ;; Keep Org's bindings and don't linkify its description.
-                     (push (cons begin finish) pending)))
-                  ((and destination
-                        (or (not existing-only) (and file (file-exists-p file))))
-                   (decorate begin finish target label)))))))
+               (save-excursion
+                 (goto-char begin)
+                 (let* ((destination (gptel-ui-links--destination target))
+                        (report (gptel-ui-links--report-at begin))
+                        ;; Keep locations actionable even after a worktree
+                        ;; disappears, so activation can explain the failure.
+                        (existing-only (and existing-only
+                                            (not (and (plist-get destination :line) report))))
+                        (file (and existing-only
+                                   (eq (plist-get destination :type) 'file)
+                                   (gptel-ui-links--resolve
+                                    (plist-get destination :path)))))
+                   (cond
+                    ;; A draft appended to an event cannot complete its link.
+                    ((and report (not gptel-ui-links--table-report)
+                          (> finish (overlay-end report))) nil)
+                    ((and org-links org-bracket
+                          (not (gptel-ui-links--org-chat-target-p target destination)))
+                     ;; Keep unsupported protocols and remote references out
+                     ;; of the table chooser.  A custom ID starts with "#"
+                     ;; and intentionally has no chat destination.
+                     (if (and org-table-cell
+                              (or destination (string-prefix-p "#" target)))
+                         (decorate begin finish (cons 'org (concat "[[" target "]]")) label)
+                       ;; Keep Org's bindings and don't linkify its description.
+                       (push (cons begin finish) pending)))
+                    ((and destination
+                          (or (not existing-only) (and file (file-exists-p file))))
+                     (decorate begin finish target label))))))))
         ;; Org links first so their nested brackets cannot become Markdown links.
         (goto-char start)
         (let ((visit (lambda ()
@@ -408,7 +469,17 @@ The caller owns the returned overlays."
           (let* ((begin (match-beginning 1))
                  (target (gptel-ui-links--trim-bare
                           (match-string-no-properties 1))))
-            (add-link begin (+ begin (length target)) target nil t))))
+            (add-link begin (+ begin (length target)) target nil t)))
+        ;; Reviewers commonly give a bare relative location like Makefile:2.
+        (next-pass)
+        (goto-char start)
+        (while (re-search-forward
+                (rx (or bol space "(")
+                    (group (any alpha "_.") (* (any alnum "_./+-"))
+                           ":" (+ digit) (? ":" (+ digit)) word-end)) end t)
+          (when (gptel-ui-links--report-at (match-beginning 1))
+            (add-link (match-beginning 1) (match-end 1)
+                      (match-string-no-properties 1) nil t))))
       (sort overlays (lambda (a b) (< (overlay-start a) (overlay-start b)))))))
 
 (provide 'gptel-ui-links)

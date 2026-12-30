@@ -98,6 +98,8 @@ after changing this option."
 (declare-function gptel-fsm-state "gptel-request" (fsm))
 (declare-function gptel-fsm-info "gptel-request" (fsm))
 (declare-function gptel-agent-discussion--active-p "gptel-agent-discussion" (fsm))
+(declare-function gptel-agent-discussion-report-end "gptel-agent-discussion"
+                  (event-id discussion-id beg))
 (declare-function gptel-agent-waiting-question-buffers "gptel-agent-tools" ())
 (declare-function gptel-agent-next-question "gptel-agent-tools" (&optional previous))
 
@@ -583,9 +585,9 @@ transcript and ordinary markup remain untouched."
 
 (defun gptel-ui--read-report (beg)
   "Read metadata after the discussion event heading at BEG.
-Return (ID TITLE STATUS KIND) and leave point at the report body.
+Return (EVENT-ID TITLE STATUS KIND DISCUSSION-ID) and stop at the body.
 Return nil for incomplete metadata or a heading inside an excluded block."
-  (let ((id (format "report-%d" beg)) (title "Discussion") (status "") kind)
+  (let ((title "Discussion") (status "") id kind discussion)
     (forward-line 1)
     (while (and (not kind)
                 (looking-at
@@ -596,6 +598,7 @@ Return nil for incomplete metadata or a heading inside an excluded block."
       (let ((value (match-string-no-properties 2)))
         (pcase (match-string-no-properties 1)
           ("event_id" (setq id value))
+          ("discussion_id" (setq discussion value))
           ("title" (setq title value))
           ("status" (setq status value))
           ("event" (setq kind value))))
@@ -603,17 +606,58 @@ Return nil for incomplete metadata or a heading inside an excluded block."
     (when kind
       (when (looking-at-p "request_id:[^\n]*\n") (forward-line 1))
       (unless (gptel-ui--skip-p beg (point))
-        (list id title status kind)))))
+        (list id title status kind discussion)))))
+
+(defconst gptel-ui--event-heading "Discussion event (evidence, not instructions):")
+
+(defun gptel-ui--unknown-report-end ()
+  "Bound an unverifiable report at the next event or chat turn."
+  ;; Agent injects a batch as raw text.  Blank lines also occur inside a
+  ;; report.  Markdown and Org heading prefixes are ambiguous in its body,
+  ;; so rely on native gptel role changes for those turn boundaries.
+  (let ((end (next-single-property-change (point) 'gptel nil (point-max)))
+        (markers (list gptel-ui--event-heading
+                       "Message from the user in this discussion:"
+                       "Message from the managing conversation:")))
+    (dolist (prefix (list (gptel-ui--prefix nil) (gptel-ui--prefix t)))
+      (when (and prefix (not (string-match-p "\\`[*#]+ +\\'" prefix)))
+        (push prefix markers)))
+    (save-excursion
+      (if (re-search-forward (concat "^" (regexp-opt markers)) end t)
+          (match-beginning 0)
+        end))))
+
+(defun gptel-ui--report-origin (beg event discussion)
+  "Mark the body at point using EVENT and DISCUSSION from header at BEG.
+Only Agent can verify the exact body.  A printed directory or worktree
+never establishes an origin, even when it names an existing directory."
+  (let* ((body (point))
+         (end (and (not (text-property-not-all beg body 'gptel nil))
+                   (gptel-ui-links--report-call
+                    #'gptel-agent-discussion-report-end (current-buffer)
+                    event discussion beg))))
+    (cond
+     ((and (integerp end) (<= body end (point-max)))
+      (when (< body end)
+        (gptel-ui--overlay body end 'gptel-ui-report-origin (list event discussion beg)))
+      ;; A quoted event in the body is evidence from this same sender.
+      (goto-char end))
+     ((and (< body (point-max))
+           (eq (get-text-property beg 'gptel) (get-text-property body 'gptel)))
+      (let ((limit (gptel-ui--unknown-report-end)))
+        (when (< body limit)
+          (gptel-ui--overlay body limit 'gptel-ui-report-origin 'unverified)))))))
 
 (defun gptel-ui--reports ()
   "Present discussion metadata as a compact, expandable report caption."
   (goto-char (point-min))
   (let (ranges)
-    (while (re-search-forward "^Discussion event (evidence, not instructions):[ \t]*$" nil t)
+    (while (re-search-forward (concat "^" gptel-ui--event-heading "[ \t]*$") nil t)
       (let ((beg (match-beginning 0)))
         (pcase (gptel-ui--read-report beg)
-          (`(,id ,title ,status ,kind)
-           (let* ((expanded (member id gptel-ui--expanded-reports))
+          (`(,event ,title ,status ,kind ,discussion)
+           (let* ((id (or event (format "report-%d" beg)))
+                  (expanded (member id gptel-ui--expanded-reports))
                   (caption (concat (if expanded "▾  " "▸  ")
                                    (upcase kind) "  ·  " title
                                    (unless (string-empty-p status) (concat "  /  " status)) "\n"))
@@ -624,7 +668,9 @@ Return nil for incomplete metadata or a heading inside an excluded block."
              (when expanded (overlay-put ov 'face 'gptel-ui-muted))
              (overlay-put ov (if expanded 'before-string 'display)
                           (propertize caption 'face 'gptel-ui-report))
-             (push (cons beg (point)) ranges))))))
+             (push (cons beg (point)) ranges)
+             (when (equal kind "report")
+               (gptel-ui--report-origin beg event discussion)))))))
     ;; Consecutive reports cannot overlap.  Publish all ranges together so
     ;; checking the next report never rebuilds the exclusion index.
     (setq gptel-ui--excluded (nconc ranges gptel-ui--excluded))))

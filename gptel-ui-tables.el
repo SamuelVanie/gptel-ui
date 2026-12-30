@@ -20,6 +20,8 @@
                   (start end &optional skip-p org-table-cell))
 (declare-function gptel-ui-links-string "gptel-ui-links"
                   (label target))
+(declare-function gptel-ui-links--report-at "gptel-ui-links" (pos))
+(defvar gptel-ui-links--table-report)
 
 (autoload 'gptel-ui-edit-table "gptel-ui-table-edit" nil t)
 
@@ -326,8 +328,15 @@ owns these overlays; source text and its text properties remain untouched."
             (let* ((leading-rule (gptel-ui-tables--separator (cdar lines)))
                    (data (if leading-rule (cdr lines) lines))
                    (alignment (and (cdr data)
-                                   (gptel-ui-tables--separator (cdadr data)))))
-              (when (and alignment (not (and skip-p (funcall skip-p beg finish))))
+                                   (gptel-ui-tables--separator (cdadr data))))
+                   (gptel-ui-links--table-report
+                    (and alignment (fboundp 'gptel-ui-links--report-at)
+                         (gptel-ui-links--report-at beg))))
+              ;; One table chooser must never mix links from two workspaces.
+              (when (and alignment (not (and skip-p (funcall skip-p beg finish)))
+                         (or (not gptel-ui-links--table-report)
+                             (<= (if (eq (char-before finish) ?\n) (1- finish) finish)
+                                 (overlay-end gptel-ui-links--table-report))))
                 (let* ((entries (cons (cons beg (cdar data))
                                       (cl-remove-if (lambda (row)
                                                       (gptel-ui-tables--separator (cdr row)))

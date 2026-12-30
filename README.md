@@ -85,9 +85,17 @@ cutting text retains the original content for undoing or moving it.
 | Enable in one buffer | `M-x gptel-ui-mode` |
 
 File references support project-relative and absolute paths, Markdown and
-Org links, and line/column suffixes. Relative references resolve from the
-chat's working directory. Existing backtick-quoted filenames also become
-links.
+Org links, and line/column suffixes. Existing backtick-quoted filenames
+also become links. Relative references normally resolve from the chat's
+working directory.
+
+Inside a discussion report, a location such as `Makefile:2` uses the
+sender's original worktree. Atelier checks the exact event and body with
+Agent, including in tables and indirect views. A path printed by the
+model cannot set this directory. If Agent cannot verify the report or
+the checkout has disappeared or been replaced, following a relative link
+reports the unavailable worktree. This also applies to older Agent versions
+that lack event verification.
 
 The table editor opens just the pipe-delimited table in the same window.
 Drag to select text, or set the mark with `C-SPC`, move point, and copy with
