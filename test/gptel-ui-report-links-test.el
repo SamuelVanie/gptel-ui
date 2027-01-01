@@ -1,6 +1,7 @@
 ;;; gptel-ui-report-links-test.el --- Report workspace boundaries -*- lexical-binding: t; -*-
 
 (require 'ert)
+(require 'org)
 (require 'gptel-ui)
 
 (defconst gptel-ui-report-links-test--header
@@ -49,6 +50,48 @@
                                      (overlays-in (point-min) (point-max))))))))
       (when (buffer-live-p view) (kill-buffer view))
       (delete-directory worktree t))))
+
+(ert-deftest gptel-ui-report-links-org-table-search-rechecks-the-worktree ()
+  (let* ((root (make-temp-file "gptel-ui-review-" t))
+         (parent (expand-file-name "ref.org" root))
+         (worktree (expand-file-name "review" root))
+         (child (expand-file-name "ref.org" worktree))
+         (available t))
+    (unwind-protect
+        (save-window-excursion
+          (make-directory worktree)
+          (with-temp-file parent (insert "* Target\nParent\n"))
+          (with-temp-file child (insert "* Other\n* Target\nChild\n"))
+          (with-temp-buffer
+            (switch-to-buffer (current-buffer))
+            (org-mode)
+            (setq default-directory (file-name-as-directory root))
+            (insert gptel-ui-report-links-test--header
+                    "| File |\n|------|\n| [[file:./ref.org::*Target][See]] |\n")
+            (let ((chat (current-buffer)))
+              (cl-letf (((symbol-function 'gptel-agent-discussion-report-end)
+                         (lambda (&rest _) (point-max)))
+                        ((symbol-function 'gptel-agent-discussion-report-directory)
+                         (lambda (&rest _) (and available worktree))))
+                (gptel-ui-mode 1)
+                (goto-char (point-min))
+                (search-forward "File")
+                (should (eq (key-binding (kbd "C-c C-o")) #'gptel-ui-links-open))
+                (call-interactively (key-binding (kbd "C-c C-o")))
+                (should (file-equal-p buffer-file-name child))
+                (should (= (line-number-at-pos) 2))
+                (switch-to-buffer chat)
+                (setq available nil)
+                (should (string-match-p
+                         "worktree unavailable"
+                         (error-message-string
+                          (should-error (call-interactively (key-binding (kbd "C-c C-o")))
+                                        :type 'user-error))))
+                (should-not (get-file-buffer parent))
+                (gptel-ui-mode -1)))))
+      (dolist (file (list parent child))
+        (when-let* ((buffer (get-file-buffer file))) (kill-buffer buffer)))
+      (delete-directory root t))))
 
 (ert-deftest gptel-ui-report-links-never-trust-unverified-worktrees ()
   (dolist (kind '(absent unknown model))

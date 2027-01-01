@@ -20,7 +20,9 @@
 (declare-function org-element-at-point "org-element" (&optional epom cached-only))
 (declare-function org-element-property "org-element-ast" (property node &optional dflt force-undefer))
 (declare-function org-element-type "org-element-ast" (element &optional anonymous))
-(declare-function org-link-open-from-string "ol" (s &optional arg))
+(declare-function org-element-link-parser "org-element" ())
+(declare-function org-element-put-property "org-element-ast" (node property value))
+(declare-function org-link-open "ol" (link &optional arg))
 (declare-function gptel-agent-discussion-report-directory "gptel-agent-discussion"
                   (event-id discussion-id &optional beg))
 (declare-function gptel-ui-refresh "gptel-ui" (&rest _))
@@ -193,6 +195,24 @@ Reports never fall back to a same-named file in the parent chat."
           (t (cdr (assoc (completing-read "Open table link: " choices nil t)
                          choices))))))
 
+(defun gptel-ui-links--open-org (target)
+  "Open native Org table TARGET, verifying report files at activation."
+  ;; Let Org separate the search option from the file name.  Resolve only
+  ;; the path so Org still handles headings, custom IDs and fuzzy searches.
+  (require 'org-element)
+  (let ((link (with-temp-buffer
+                (insert target)
+                (goto-char (point-min))
+                (org-element-link-parser))))
+    (unless (and link (= (org-element-property :end link) (1+ (length target))))
+      (user-error "Invalid Org table link"))
+    (when (and (equal (org-element-property :type link) "file")
+               (gptel-ui-links--report-at (point)))
+      (org-element-put-property
+       link :path (or (gptel-ui-links--resolve (org-element-property :path link) t)
+                      (user-error "Unsupported report file"))))
+    (org-link-open link current-prefix-arg)))
+
 (defun gptel-ui-links-open (&optional event)
   "Open the chat reference at point or mouse EVENT.
 From the keyboard, select among links when point is inside a rendered table."
@@ -223,7 +243,7 @@ From the keyboard, select among links when point is inside a rendered table."
              (and (not event) (gptel-ui-links--table-target)))))
       (unless target (user-error "No chat link at point"))
       (if (eq (car-safe target) 'org)
-          (org-link-open-from-string (cdr target) current-prefix-arg)
+          (gptel-ui-links--open-org (cdr target))
         (gptel-ui-links--visit target)))))
 
 (defun gptel-ui-links-string (label target)
