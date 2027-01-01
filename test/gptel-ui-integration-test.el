@@ -1087,6 +1087,27 @@ If ABORT is non-nil, stop after this chunk.  Return the response start."
         (gptel-ui-refresh)
         (marker-position (plist-get info :position))))))
 
+(ert-deftest gptel-ui-integration-initial-region-without-prompt-prefix ()
+  (dolist (mode gptel-ui-integration-test--modes)
+    (let* ((gptel-default-mode mode)
+           (gptel-mode-hook nil)
+           (gptel-backend (gptel--make-backend :name "Fixture" :models '(fixture)))
+           (gptel-model 'fixture)
+           (name (generate-new-buffer-name " *ui-initial-region*"))
+           (initial (concat "Review this.\n\n"
+                            (if (eq mode 'org-mode) "*** " "### ") "Details\nText."))
+           (chat (gptel name nil initial)))
+      (unwind-protect
+          (with-current-buffer chat
+            (gptel-ui-mode 1)
+            (should (equal (buffer-string) initial))
+            (should (equal gptel-ui--turns (list (point-min))))
+            (should (string-match-p "YOU" (get-char-property (point-min) 'before-string)))
+            (let* ((answer (gptel-ui-integration-test--stream "Reply"))
+                   (draft (+ answer (length "Reply") (length gptel-response-separator))))
+              (should (equal gptel-ui--turns (list (point-min) answer draft)))))
+        (kill-buffer chat)))))
+
 (ert-deftest gptel-ui-integration-navigate-after-aborted-stream ()
   (dolist (mode gptel-ui-integration-test--modes)
     (gptel-ui-integration-test--chat mode

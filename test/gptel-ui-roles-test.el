@@ -8,6 +8,32 @@
 (defvar gptel-response-prefix-alist)
 (defvar gptel-mode)
 
+(ert-deftest gptel-ui-roles-heading-prefixes-only-start-the-user-turn-once ()
+  (require 'org)
+  (dolist (mode '(text-mode org-mode))
+    (with-temp-buffer
+      (funcall mode)
+      (let* ((prefix (if (eq mode 'org-mode) "*** " "### "))
+             (gptel-prompt-prefix-alist (list (cons mode prefix)))
+             (gptel-response-prefix-alist nil)
+             turns)
+        (dotimes (_ 2)
+          (push (point) turns)
+          (insert prefix "Review this.\n\n" prefix "Context\nText.\n"
+                  prefix "Examples\nMore text.\n\n")
+          (push (point) turns)
+          (insert (propertize "Reply" 'gptel 'response) "\n\n"))
+        (unwind-protect
+            (progn
+              (gptel-ui-mode 1)
+              (should (equal gptel-ui--turns (nreverse turns)))
+              (goto-char (point-min))
+              (gptel-ui-next-turn)
+              (should (looking-at-p "Reply"))
+              (gptel-ui-previous-turn)
+              (should (= (point) (point-min))))
+          (gptel-ui-mode -1))))))
+
 (ert-deftest gptel-ui-roles-unprefixed-follow-up-after-tool-continuations ()
   (dolist (response '("" "Assistant: " "  @assistant\n"))
     (ert-info ((format "Response prefix %S" response))

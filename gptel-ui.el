@@ -389,12 +389,13 @@ Replace the existing PREFIX string when present, otherwise insert a caption."
 (defun gptel-ui--roles ()
   "Label each assistant turn once, including its tools and final response."
   (let* ((prompt (gptel-ui--prefix nil))
+         (heading-prefix (and prompt (string-match-p "\\`\\(?:#+\\|\\*+\\) +\\'" prompt)))
          (response (gptel-ui--prefix t))
          (name (if (and response (string-match "@[[:alnum:]_-]+" response))
                    (substring (match-string 0 response) 1)
                  gptel-ui-assistant-name))
          (prefix-starts (make-hash-table :test #'eql))
-         (pos (point-min)) (implicit-prompt-end (point-min))
+         (pos (point-min)) (prompt-end (point-min))
          events assistant-active tool-pending)
     ;; Gather boundaries first, then read them in transcript order.  A tool
     ;; result interrupts the response text property, not the speaker's turn.
@@ -418,8 +419,11 @@ Replace the existing PREFIX string when present, otherwise insert a caption."
     (while (< pos (point-max))
       (let* ((next (next-single-property-change pos 'gptel nil (point-max)))
              (role (get-text-property pos 'gptel))
-             (after-reply (and (null role) (> pos (point-min))
-                               (memq (get-text-property (1- pos) 'gptel) '(response ignore)))))
+             ;; A chat seeded from a region and a follow-up after an abort
+             ;; both start without gptel's usual prompt prefix.
+             (unprefixed (if (= pos (point-min))
+                             (bound-and-true-p gptel-mode)
+                           (memq (get-text-property (1- pos) 'gptel) '(response ignore)))))
         (when (memq role '(nil response))
           (goto-char pos)
           (skip-chars-forward " \t\n" next)
@@ -427,13 +431,12 @@ Replace the existing PREFIX string when present, otherwise insert a caption."
             (cond
              ((eq role 'response)
               (push (list (point) (point) 'assistant) events))
-             ;; After an abort gptel leaves the next prompt unprefixed.
-             ;; A pasted code panel can start that turn.  Only its opening
+             ;; A pasted code panel can start a prompt.  Only its opening
              ;; qualifies, never its contents or a native tool wrapper.
-             ((and (or (null prompt) after-reply)
+             ((and (or (null prompt) unprefixed)
                    (not (gethash (point) prefix-starts))
                    (or (not (gptel-ui--excluded-p (point) (1+ (point))))
-                       (and after-reply (get-char-property (point) 'gptel-ui-code-opening)))
+                       (and unprefixed (get-char-property (point) 'gptel-ui-code-opening)))
                    (not (cl-some #'gptel-ui-tools--approval-overlay-p
                                  (overlays-at (point)))))
               (push (list (point) next 'user) events)))))
@@ -449,11 +452,12 @@ Replace the existing PREFIX string when present, otherwise insert a caption."
         (cond
          ;; A heading inside the same untagged prompt can look exactly
          ;; like gptel's default Markdown or Org prompt prefix.
-         ((and (eq kind 'user-prefix) (< beg implicit-prompt-end)
-               (string-match-p "\\`\\(?:#+\\|\\*+\\) +\\'" prompt))
+         ((and (eq kind 'user-prefix) (< beg prompt-end))
           nil)
          ((memq kind '(user-prefix user))
-          (when (eq kind 'user) (setq implicit-prompt-end end))
+          (when heading-prefix
+            (setq prompt-end (if (eq kind 'user) end
+                               (next-single-property-change beg 'gptel nil (point-max)))))
           (setq assistant-active nil tool-pending nil)
           (gptel-ui--speaker beg end "You" nil (and (eq kind 'user-prefix) prompt)))
          (assistant-active
