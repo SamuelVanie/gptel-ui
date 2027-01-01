@@ -864,6 +864,30 @@ Only changed approval intervals in that buffer need a coalesced refresh."
   "Resume the request whose tools were accepted from OVERLAY."
   (gptel-ui--tool-decision t overlay))
 
+(defun gptel-ui--observe-last-request (buffer)
+  "Pick up BUFFER's latest native request when loading the UI."
+  (when-let* (((local-variable-p 'gptel--fsm-last buffer))
+              (fsm (buffer-local-value 'gptel--fsm-last buffer))
+              ((fboundp 'gptel-fsm-p)) ((gptel-fsm-p fsm))
+              ;; Preview and inspection buffers can hold unsent INIT FSMs.
+              ((not (eq (gptel-fsm-state fsm) 'INIT))))
+    (with-current-buffer buffer
+      ;; Cancel leaves TOOL resumable, just like running async tools.
+      ;; Only trust the explicit native status for the owning chat.  The
+      ;; Continue command can redisplay approval without clearing it.
+      (if (and (eq (gptel-fsm-state fsm) 'TOOL)
+               (eq buffer (plist-get (gptel-fsm-info fsm) :buffer))
+               (equal " Tools cancelled"
+                      (if (bound-and-true-p gptel-use-header-line)
+                          (car-safe (cdr-safe header-line-format))
+                        mode-line-process))
+               (not (cl-some
+                     (lambda (ov) (and (eq (overlay-get ov 'info) (gptel-fsm-info fsm))
+                                       (gptel-ui-tools--pending-approval-p ov)))
+                     (gptel-ui-tools--buffer-overlays))))
+          (gptel-ui--set-request-activity fsm 'paused)
+        (gptel-ui--observe-request fsm)))))
+
 (with-eval-after-load 'gptel-request
   ;; Observe the whole turn.  The transport alist loses its entry while
   ;; an asynchronous tool runs.  Requests can start before any chat opens.
@@ -879,12 +903,7 @@ Only changed approval intervals in that buffer need a coalesced refresh."
     (maphash (lambda (fsm _) (gptel-ui--observe-request fsm))
              gptel-agent-discussion--requests))
   (dolist (buffer (buffer-list))
-    (when-let* (((local-variable-p 'gptel--fsm-last buffer))
-                (fsm (buffer-local-value 'gptel--fsm-last buffer))
-                ((fboundp 'gptel-fsm-p)) ((gptel-fsm-p fsm))
-                ;; Preview and inspection buffers can hold unsent INIT FSMs.
-                ((not (eq (gptel-fsm-state fsm) 'INIT))))
-      (gptel-ui--observe-request fsm))))
+    (gptel-ui--observe-last-request buffer)))
 
 (with-eval-after-load 'gptel-agent-tools
   ;; A worker can finish between model requests, e.g. during retry backoff.

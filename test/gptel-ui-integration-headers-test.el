@@ -10,6 +10,47 @@
 (require 'gptel)
 (require 'gptel-ui)
 
+(ert-deftest gptel-ui-integration-late-load-distinguishes-cancelled-and-running-tools ()
+  (dolist (gptel-use-header-line '(t nil))
+    (with-temp-buffer
+      (text-mode)
+      (let ((gptel-mode-hook nil)
+            (gptel-ui--requests (make-hash-table :test #'eq))
+            (gptel-confirm-tool-calls t)
+            callback)
+        (gptel-mode 1)
+        (insert (propertize "Calling a tool.\n" 'gptel 'response))
+        (let* ((tool (gptel--make-tool :name "Wait" :async t
+                                       :function (lambda (cb) (setq callback cb))))
+               (fsm (gptel-make-fsm
+                     :state 'TOOL
+                     :info (list :buffer (current-buffer) :position (point-marker)
+                                 :backend (gptel--make-backend :name "Fixture")
+                                 :tools (list tool) :callback #'gptel--insert-response
+                                 :tool-use (list (list :name "Wait" :id "call"))))))
+          (cl-flet ((startup ()
+                      ;; Replay discovery without any prior observations.
+                      (clrhash gptel-ui--requests)
+                      (gptel-ui--observe-last-request (current-buffer))
+                      (gptel-ui--agent-working-p))
+                    (decide (command)
+                      (let ((ov (car (gptel-ui-tools-pending-approvals))))
+                        (funcall command (overlay-get ov 'gptel-tool) ov))))
+            (gptel--update-tool-call fsm)
+            (gptel--handle-tool-use fsm)
+            (gptel--update-tool-ask fsm)
+            (should (startup))
+            (decide #'gptel--reject-tool-calls)
+            (should (eq (gptel-fsm-state fsm) 'TOOL))
+            (should-not (startup))
+            (gptel--handle-tool-use fsm)
+            (should (gptel-ui--agent-working-p))
+            (should (startup))
+            (decide #'gptel--accept-tool-calls)
+            (should callback)
+            (should-not (gptel-ui-tools-pending-approvals))
+            (should (startup))))))))
+
 (ert-deftest gptel-ui-integration-global-mode-line-status-restores-header ()
   (let ((gptel-mode-hook nil)
         (gptel-ui-global-mode nil)
