@@ -426,6 +426,8 @@ approval overlays remain untouched.  The caller owns the returned overlays."
                     (cl-incf pos))))
               (when (< body-beg body-end)
                 (decorate body-beg body-end 'face 'gptel-ui-tool-body
+                          ;; The opening fence can repeat the arguments.
+                          'gptel-ui-copy-tool (cons beg end)
                           'line-prefix "   │  " 'wrap-prefix "   │  " 'priority 2))
               (if metadata
                   (let ((input-end (cdr metadata)))

@@ -64,10 +64,12 @@ buffer. The marker clears when the last request or delegated agent finishes.
 The compact header hides the native Prompt/model controls by default; set
 `gptel-ui-header-details` to `t` to include them again.
 
-Copying from the reading view omits hidden assistant prefixes and removes
-gptel response properties, so pasting a reply into your draft does not mark
-it as another assistant response. Use source view for an exact source copy;
-cutting text retains the original content for undoing or moving it.
+Copying with `M-w` in the reading view skips collapsed tool blocks, including
+arguments in their opening lines. Expand a tool first to copy its input and
+output. Copying also omits hidden assistant prefixes and removes gptel
+response properties, so pasted replies become ordinary draft text. Use
+source view for an exact source copy. Cutting text retains the original
+content for undoing or moving it.
 
 | Action | Key or command |
 | --- | --- |

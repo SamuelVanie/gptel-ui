@@ -472,25 +472,37 @@ Replace the existing PREFIX string when present, otherwise insert a caption."
         (when (eq kind 'tool) (setq tool-pending t))))
     (setq gptel-ui--turns (nreverse gptel-ui--turns))))
 
+(defun gptel-ui--copy-exclusions (start limit)
+  "Return ranges to omit when copying from START to LIMIT in reading view."
+  (let (ranges)
+    (save-restriction
+      ;; The region may begin inside a fold whose first line is narrowed out.
+      (widen)
+      (dolist (ov gptel-ui--overlays)
+        (when-let* ((beg (overlay-start ov))
+                    ((or (overlay-get ov 'gptel-ui-copy-prefix)
+                         (overlay-get ov 'gptel-ui-copy-tool))))
+          (let* ((tool (overlay-get ov 'gptel-ui-copy-tool))
+                 (from (max start (or (car tool) beg)))
+                 (to (min limit (or (cdr tool)
+                                    (+ (overlay-end ov)
+                                       (if (overlay-get ov 'gptel-ui-copy-newline) 1 0))))))
+            ;; Native fold commands need not trigger a render.
+            (when (and (< from to) (or (not tool) (invisible-p beg)))
+              (push (cons from to) ranges))))))
+    (gptel-ui--sort-ranges ranges)))
+
 (defun gptel-ui--filter-copy (function beg end delete)
-  "Copy BEG through END using FUNCTION without assistant markers.
-Keep native filtering, source view, and DELETE operations intact.  Only
-rendered response prefixes and copied role metadata are omitted; the
-transcript and ordinary markup remain untouched."
+  "Copy BEG through END using FUNCTION without markers or folded tools.
+Keep native filtering, source view, and DELETE operations intact."
   (if (or (not gptel-ui-mode) gptel-ui--source delete)
       (funcall function beg end delete)
     ;; A prefix overlay can expand over newly inserted text before the
     ;; coalesced refresh.  Never drop edited prose from the user's copy.
     (when (and gptel-ui--dirty-start (< gptel-ui--dirty-start (max beg end)))
       (gptel-ui-refresh))
-    (let ((start (min beg end)) (limit (max beg end)) ranges pieces)
-      (dolist (ov gptel-ui--overlays)
-        (when (and (overlay-buffer ov) (overlay-get ov 'gptel-ui-copy-prefix))
-          (let ((from (max start (overlay-start ov)))
-                (to (min limit (+ (overlay-end ov)
-                                  (if (overlay-get ov 'gptel-ui-copy-newline) 1 0)))))
-            (when (< from to) (push (cons from to) ranges)))))
-      (dolist (range (gptel-ui--sort-ranges ranges))
+    (let ((start (min beg end)) (limit (max beg end)) pieces)
+      (dolist (range (gptel-ui--copy-exclusions start limit))
         (when (< start (car range))
           (push (funcall function start (car range) nil) pieces))
         (setq start (max start (cdr range))))

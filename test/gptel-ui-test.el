@@ -66,6 +66,37 @@
         (gptel-ui-mode -1)
         (should (overlay-buffer native))))))
 
+(ert-deftest gptel-ui-copy-omits-only-collapsed-native-tool-blocks ()
+  (gptel-ui-test--buffer
+    (let ((kill-ring nil) (interprogram-cut-function nil)
+          (before "Visible text\n") (after "\nMore text\n"))
+      (insert before "``` tool (Read \"private.txt\")\n")
+      (let ((body (point)))
+        (insert (propertize "(:name \"Read\" :args (\"private.txt\"))\n\nHidden result\n"
+                            'gptel '(tool . "read-1")))
+        (let ((fold (make-overlay (1- body) (point))))
+          (insert "```" after)
+          (gptel-ui-mode 1)
+          (let ((source (buffer-string)))
+            ;; Native folding can change without a display refresh.
+            (overlay-put fold 'invisible t)
+            (kill-ring-save (point-min) (point-max))
+            (should (equal (car kill-ring) (concat before after)))
+            (save-restriction
+              (narrow-to-region (+ body 2) (point-max))
+              (should (equal after (filter-buffer-substring (point-max) (point-min)))))
+            (overlay-put fold 'invisible nil)
+            (should (equal source (filter-buffer-substring (point-min) (point-max))))
+            (overlay-put fold 'invisible t)
+            (should (equal-including-properties source (buffer-string)))
+            (gptel-ui-toggle-source)
+            (should (equal-including-properties
+                     source (filter-buffer-substring (point-min) (point-max))))
+            (gptel-ui-toggle-source)
+            (should (equal-including-properties
+                     source (filter-buffer-substring (point-min) (point-max) t)))
+            (should (zerop (buffer-size)))))))))
+
 (ert-deftest gptel-ui-report-folding-stops-before-body-and-draft ()
   (gptel-ui-test--buffer
     (insert "Discussion event (evidence, not instructions):\nevent_id: e1\ndiscussion_id: d1\ntitle: Review\nstatus: succeeded\nevent: report\n")
