@@ -126,6 +126,16 @@ the checkout has disappeared or been replaced, following a relative link
 reports the unavailable worktree. This also applies to older Agent versions
 that lack event verification.
 
+### Visual plan review
+
+With a recent `gptel-agent`, Atelier shows **Review plan** beside a completed
+assistant reply’s `# Plan: Title` heading when the reply contains step headings
+such as `## S1 Inspect the caller`. Org headings and restored chats work too.
+Click the label or press `RET` on it to review the changes beside the chat in
+WebKit when available. Use `C-u RET` to open the browser. The original plan
+stays in the conversation for implementation. For older plans, select the
+text and run `M-x gptel-agent-plan-review`.
+
 ### Canvas beside the chat
 
 With a recent `gptel-agent`, a successful Canvas call can show one line

@@ -1087,6 +1087,28 @@ If ABORT is non-nil, stop after this chunk.  Return the response start."
         (gptel-ui-refresh)
         (marker-position (plist-get info :position))))))
 
+(ert-deftest gptel-ui-integration-plan-action-waits-for-completion ()
+  (dolist (mode gptel-ui-integration-test--modes)
+    (dolist (abort '(nil t))
+      (gptel-ui-integration-test--chat mode
+        (insert (gptel-prompt-prefix-string) "Plan this.")
+        (gptel-ui-mode 1)
+        (cl-letf (((symbol-function 'gptel-agent-plan-review)
+                   (lambda (&rest _) (ert-fail "Review opened while rendering"))))
+          (let ((gptel-post-stream-hook
+                 (list (lambda ()
+                         (gptel-ui-refresh)
+                         (should-not (cl-some (lambda (ov) (overlay-get ov 'gptel-ui-plan))
+                                              gptel-ui--overlays))))))
+            (let ((beg (gptel-ui-integration-test--stream
+                        "# Plan: Example\n## S1 Inspect\nProposed: Add a check.\n" abort)))
+              (should (eq (not (get-char-property beg 'gptel-ui-plan)) abort))
+              (when abort
+                (goto-char (point-max))
+                (insert "\n" (gptel-prompt-prefix-string) "Continue.")
+                (gptel-ui-integration-test--stream "All done.")
+                (should-not (get-char-property beg 'gptel-ui-plan))))))))))
+
 (ert-deftest gptel-ui-integration-initial-region-without-prompt-prefix ()
   (dolist (mode gptel-ui-integration-test--modes)
     (let* ((gptel-default-mode mode)

@@ -102,6 +102,7 @@ after changing this option."
 (declare-function gptel-agent-discussion-report-end "gptel-agent-discussion"
                   (event-id discussion-id beg))
 (declare-function gptel-agent-next-question "gptel-agent-tools" (&optional previous))
+(declare-function gptel-agent-plan-review "gptel-agent" (&optional external))
 
 (defvar-local gptel-ui--overlays nil)
 (cl-defstruct (gptel-ui--render-cache (:constructor gptel-ui--make-render-cache))
@@ -116,6 +117,8 @@ after changing this option."
 (defvar-local gptel-ui--window-margins nil)
 (defvar-local gptel-ui--source nil)
 (defvar-local gptel-ui--expanded-reports nil)
+(defvar-local gptel-ui--incomplete-replies nil
+  "Marker pairs for interrupted responses in this chat.")
 (defvar-local gptel-ui--excluded nil)
 (defvar-local gptel-ui--indexed-ranges nil)
 (defvar-local gptel-ui--range-index [])
@@ -133,6 +136,8 @@ after changing this option."
 (defvar gptel-ui--approval-cache nil)
 (defvar gptel-ui--approval-cache-dirty t)
 (defvar gptel-ui--watching-approvals nil)
+(defvar gptel-ui--requests (make-hash-table :test #'eq :weakness 'key)
+  "Outstanding request FSMs.  A paused value marks explicitly cancelled tools.")
 
 (defconst gptel-ui--approval-functions
   '(gptel--display-tool-calls gptel--accept-tool-calls
@@ -544,18 +549,113 @@ Keep native filtering, source view, and DELETE operations intact."
           (overlay-put ov 'before-string (concat "\n\n" (overlay-get ov 'before-string)))
           (overlay-put ov 'gptel-ui-tool-gap t))))))
 
+(defun gptel-ui--unfinished-plan-p (beg)
+  "Whether BEG belongs to a pending, aborted or failed response."
+  ;; Restored chats have role properties but no live request.  An ongoing
+  ;; follow-up must not disable earlier plans in the same conversation.
+  (let ((chat (or (buffer-base-buffer) (current-buffer))))
+    (cl-flet ((unfinished (fsm)
+                (when (and (fboundp 'gptel-fsm-p) (gptel-fsm-p fsm)
+                           (not (eq (gptel-fsm-state fsm) 'DONE)))
+                  (let* ((info (gptel-fsm-info fsm))
+                         (start (plist-get info :position))
+                         (end (plist-get info :tracking-marker)))
+                    (and (eq chat (if (markerp start) (marker-buffer start)
+                                    (plist-get info :buffer)))
+                         (or (null start) (<= start beg))
+                         (or (null end) (and (markerp end) (not (marker-buffer end)))
+                             (< beg end)))))))
+      (or (cl-loop for (start . end) in (buffer-local-value 'gptel-ui--incomplete-replies chat)
+                   thereis (and (eq (marker-buffer start) chat)
+                                (eq (marker-buffer end) chat)
+                                (<= start beg) (< beg end)))
+          (and (local-variable-p 'gptel--fsm-last chat)
+               (unfinished (buffer-local-value 'gptel--fsm-last chat)))
+          (cl-loop for fsm being the hash-keys of gptel-ui--requests
+                   thereis (unfinished fsm))))))
+
+(defun gptel-ui--plan-heading-p (beg end)
+  "Check for an assistant plan with heading BEG through END.
+Look for a step in the same reply, leaving parsing to Agent on activation."
+  (save-excursion
+    (goto-char end)
+    (and (not (text-property-not-all beg end 'gptel 'response))
+         (not (gptel-ui--skip-p beg end))
+         (not (gptel-ui--unfinished-plan-p beg))
+         (let ((limit (next-single-property-change beg 'gptel nil (point-max))))
+           (cl-loop while (re-search-forward
+                           (rx line-start (or (+ "#") (+ "*")) (+ blank)
+                               (or (group (or "S" (seq "Step" (+ blank))) (+ digit)
+                                          (opt (any ".:)")))
+                                   (seq (opt "Draft" (+ blank)) "Plan:"))
+                               (+ blank) (not (any " \t\r\n")))
+                           limit t)
+                    unless (gptel-ui--skip-p (match-beginning 0) (match-end 0))
+                    return (match-beginning 1))))))
+
+(defun gptel-ui--plan-button (at)
+  "Return the current view's plan button at AT, ignoring pasted properties."
+  (when (and gptel-ui-mode (integerp at))
+    (let ((ov (cdr (get-char-property-and-overlay at 'gptel-ui-plan))))
+      (and ov (memq ov gptel-ui--overlays) ov))))
+
+(defun gptel-ui-review-plan (&optional event external)
+  "Review the plan at point or mouse EVENT, using a browser if EXTERNAL."
+  (interactive (list (when (mouse-event-p last-input-event) last-input-event)
+                     current-prefix-arg))
+  (let ((pos (and event (event-start event))))
+    (with-selected-window (if pos (posn-window pos) (selected-window))
+      (let* ((at (if pos (posn-point pos) (point)))
+             (button (gptel-ui--plan-button at))
+             (beg (and button (overlay-start button))))
+        ;; Role restoration, another request or approval can change eligibility
+        ;; without a text edit.  Never follow a stale button into another plan.
+        (unless beg (user-error "No plan action here"))
+        (gptel-ui-refresh)
+        (unless (and (eql (overlay-get button 'gptel-ui-plan) (buffer-chars-modified-tick))
+                     (gptel-ui--plan-button beg))
+          (user-error "Plan changed or unavailable.  Choose it again"))
+        (with-current-buffer (or (buffer-base-buffer) (current-buffer))
+          (save-excursion
+            (save-restriction
+              (widen)
+              (goto-char beg)
+              ;; Agent normally prefers an active region over the reply.
+              (let ((mark-active nil))
+                (gptel-agent-plan-review external)))))))))
+
+(defvar gptel-ui--plan-map
+  (define-keymap "RET" #'gptel-ui-review-plan
+                 "<down-mouse-1>" #'ignore
+                 "<mouse-1>" #'gptel-ui-review-plan)
+  "Local actions on the Review plan label.")
+
 (defun gptel-ui--headings ()
   "Style headings, list bullets, quotations, and inline emphasis."
   (goto-char (point-min))
   ;; Walk turns and headings together.  A prompt can look like a heading.
-  (let ((turns gptel-ui--turns)
-        (heading (if (derived-mode-p 'org-mode) "^\\(\\*+\\) +\\(.+\\)$" "^\\(#+\\) +\\(.+\\)$")))
-    (while (re-search-forward heading nil t)
-      (let ((beg (match-beginning 0)) (end (match-end 0))
-            (body (match-beginning 2)) (depth (length (match-string 1))))
+  (let ((turns gptel-ui--turns) (case-fold-search t)
+        (native (if (derived-mode-p 'org-mode) ?* ?#))
+        (plans (fboundp 'gptel-agent-plan-review)))
+    (while (re-search-forward
+            (rx line-start (group (or (+ "#") (+ "*"))) (+ blank)
+                (group (opt (group (opt "Draft" (+ blank)) "Plan:" (+ blank)
+                                   (not (any " \t\r\n"))))
+                       (* nonl)) line-end) nil t)
+      (let* ((beg (match-beginning 0)) (end (match-end 0))
+             (body (match-beginning 2)) (depth (length (match-string 1)))
+             ;; Markdown headings may survive verbatim in an Org chat.
+             (plan (and plans (match-beginning 3) (gptel-ui--plan-heading-p beg end))))
         (while (and turns (< (car turns) beg)) (pop turns))
-        (unless (or (eql beg (car turns)) (gptel-ui--skip-p beg end))
-          (gptel-ui--overlay beg body 'display "" 'priority 10)
+        (when (or plan (and (< body end) (eq (char-after beg) native)
+                            (not (eql beg (car turns))) (not (gptel-ui--skip-p beg end))))
+          (if plan
+              (gptel-ui--overlay
+               beg body 'display (propertize "Review plan   " 'face '(link gptel-ui-muted))
+               'gptel-ui-plan (buffer-chars-modified-tick)
+               'priority 10 'keymap gptel-ui--plan-map 'mouse-face 'highlight
+               'help-echo "RET or click to review this plan.  C-u RET opens in the browser.")
+            (gptel-ui--overlay beg body 'display "" 'priority 10))
           (gptel-ui--overlay body end 'face
                              (if (<= depth 2) 'gptel-ui-heading 'gptel-ui-subheading)
                              'priority 10)))))
@@ -801,8 +901,6 @@ Only changed approval intervals in that buffer need a coalesced refresh."
      (concat "Waiting for answers: " (mapconcat #'buffer-name buffers ", ")
              "\nClick or press C-c ? to visit the next batch"))))
 
-(defvar gptel-ui--requests (make-hash-table :test #'eq :weakness 'key)
-  "Outstanding request FSMs.  A paused value marks explicitly cancelled tools.")
 (defvar gptel-ui--tool-request nil
   "Request dispatching tools, including approvals in the minibuffer.")
 
@@ -820,6 +918,17 @@ Only changed approval intervals in that buffer need a coalesced refresh."
 (defun gptel-ui--observe-request (fsm)
   "Record FSM's current activity, and return FSM unchanged."
   (when (and (fboundp 'gptel-fsm-p) (gptel-fsm-p fsm))
+    ;; A new request replaces gptel--fsm-last.  Remember partial replies
+    ;; without retaining the request or changing the transcript.
+    (when (memq (gptel-fsm-state fsm) '(ABRT ERRS))
+      (let* ((info (gptel-fsm-info fsm))
+             (start (plist-get info :position))
+             (end (plist-get info :tracking-marker)))
+        (when (and (markerp start) (gethash (marker-buffer start) gptel-ui--text-views)
+                   (markerp end)
+                   (eq (marker-buffer start) (marker-buffer end)) (< start end))
+          (with-current-buffer (marker-buffer start)
+            (cl-pushnew (cons start end) gptel-ui--incomplete-replies :test #'equal)))))
     (gptel-ui--set-request-activity
      fsm (pcase (gptel-fsm-state fsm)
            ((or 'nil 'DONE 'ERRS 'ABRT) nil)
