@@ -62,6 +62,12 @@ requested app identifies such a call."
           ("read" (and object (stringp (gethash "html" object)) id))
           ("save" (and object (equal id (gethash "saved" object)) id))
           ("create" (and object (gethash "id" object)))
+          ("whiteboard"
+           ;; Agent treats empty or null IDs as requests for the current board.
+           (let ((board (and object (gethash "id" object))))
+             (and (stringp board) (not (string-blank-p board))
+                  (or (member id '(nil :null "")) (equal id board))
+                  board)))
           ((or "open" "actions" "inspect" "screenshot" "update" "edit" "restore" "patch")
            (and object (equal id (gethash "id" object)) id)))))))
 

@@ -94,6 +94,31 @@
             (should-not (gptel-ui-canvas-test--cards))
             (gptel-ui-mode -1)))))))
 
+(ert-deftest gptel-ui-canvas-whiteboard-requires-a-consistent-result-id ()
+  (dolist (fixture '(((:action "whiteboard") "{\"id\":\"board\"}" t)
+                     ((:action "whiteboard" :id "board") "{\"id\":\"board\"}" t)
+                     ((:action "whiteboard" :id "") "{\"id\":\"board\"}" t)
+                     (("whiteboard" :null) "{\"id\":\"board\"}" t)
+                     ((:action "whiteboard" :id "other") "{\"id\":\"board\"}")
+                     (("whiteboard" "board") "{\"id\":\"other\"}")
+                     ((:action "whiteboard") "{\"id\":\"\"}")
+                     ((:action "whiteboard" :id "board") "{}")
+                     ((:action "whiteboard") "{\"error\":\"failed\",\"id\":\"board\"}")))
+    (ert-info ((format "Whiteboard %S" fixture))
+      (with-temp-buffer
+        (org-mode)
+        (gptel-ui-canvas-test--insert (car fixture) (cadr fixture))
+        (cl-letf (((symbol-function 'gptel-agent-canvas-reference)
+                   (lambda (id) (list :id id :title "Whiteboard" :status 'online)))
+                  ((symbol-function 'gptel-agent-canvas-visit) #'ignore))
+          (unwind-protect
+              (progn
+                (gptel-ui-mode 1)
+                (let ((cards (gptel-ui-canvas-test--cards)))
+                  (should (equal (and (nth 2 fixture) "board")
+                                 (and cards (overlay-get (car cards) 'gptel-ui-canvas-id))))))
+            (gptel-ui-mode -1)))))))
+
 (ert-deftest gptel-ui-canvas-only-valid-completed-tools-get-actions ()
   (dolist (fixture '(((:action "create") "{\"id\":\"app\"}" response)
                      ((:action "create") "Error: {\"id\":\"app\"}")
