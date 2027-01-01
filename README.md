@@ -101,6 +101,8 @@ The picker includes gptel approvals. Recent versions of Agent add waiting
 questions, file reviews and discussions with held messages. Runner adds
 feedback and worker requests. A prompt also visible in the native queues
 appears only once. The existing approval and question shortcuts still work.
+If a provider fails, you can still choose decisions from other sources.
+If no choices remain, the picker names the provider it could not check.
 
 While a chat is visible, a small clickable count shows decisions beyond
 the native badges. For example, **+2 more** can mean two suspended Runner

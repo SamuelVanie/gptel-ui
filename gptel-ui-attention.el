@@ -28,6 +28,8 @@ the first Atelier view opens.  The picker always requests fresh data."
 (defvar gptel-ui-attention--extra 0)
 (defvar gptel-ui-attention--allow-autoloads nil
   "Non-nil only when explicitly gathering choices, never while polling.")
+(defvar gptel-ui-attention--failures nil
+  "Providers that failed during the current explicit decision lookup.")
 (defvar gptel-ui-attention--seen (make-hash-table :test #'equal)
   "First observation of requests lacking a timestamp, for estimated ages.")
 
@@ -36,8 +38,14 @@ the first Atelier view opens.  The picker always requests fresh data."
   (when (and (fboundp provider)
              (or gptel-ui-attention--allow-autoloads
                  (not (autoloadp (symbol-function provider)))))
-    (let ((entries (ignore-errors (funcall provider))))
-      (when (proper-list-p entries) entries))))
+    (condition-case nil
+        (let ((entries (funcall provider)))
+          (unless (proper-list-p entries) (error "Invalid decision list"))
+          entries)
+      (error
+       (when gptel-ui-attention--allow-autoloads
+         (push provider gptel-ui-attention--failures))
+       nil))))
 
 (defun gptel-ui-attention--questions ()
   "Return the current waiting question buffers, if Agent supplies them."
@@ -232,9 +240,14 @@ a question from its waiting list before closing the form on dismissal."
   "Choose a pending decision in any project, oldest first.
 Visit its native controls without answering.  Use `quit-window' to return."
   (interactive)
-  (let ((choices (let ((gptel-ui-attention--allow-autoloads t))
-                   (gptel-ui-attention--choices (gptel-ui-attention--collect)))))
-    (unless choices (user-error "No pending decisions"))
+  (let* ((gptel-ui-attention--failures nil)
+         (choices (let ((gptel-ui-attention--allow-autoloads t))
+                    (gptel-ui-attention--choices (gptel-ui-attention--collect)))))
+    (unless choices
+      (if gptel-ui-attention--failures
+          (user-error "Could not check pending decisions with %s"
+                      (mapconcat #'symbol-name gptel-ui-attention--failures ", "))
+        (user-error "No pending decisions")))
     (let* ((choice (completing-read "Decision: " choices nil t nil nil (caar choices)))
            (item (cdr (assoc choice choices))))
       (unless item (user-error "No matching decision"))

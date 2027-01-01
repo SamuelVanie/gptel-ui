@@ -239,10 +239,29 @@
               ((symbol-function 'gptel-agent-discussion-attention-items)
                (lambda () (error "Unreachable"))))
       (setq jobs '(invalid (:id 3 :kind approval :label "No visitor")))
-      (should-error (gptel-ui-next-decision) :type 'user-error)
+      (should (string-match-p
+               "Could not check pending decisions with gptel-agent-discussion-attention-items"
+               (error-message-string (should-error (gptel-ui-next-decision) :type 'user-error))))
       (gptel-ui-attention-test--approval worker 3)
       (gptel-ui-attention-test--choose "approval")
       (should (eq (current-buffer) worker)))))
+
+(ert-deftest gptel-ui-attention-failed-runner-never-masks-other-choices ()
+  (gptel-ui-attention-test--with-buffers
+    (cl-letf (((symbol-function 'gptel-runner-attention-items)
+               (lambda () (error "History unavailable"))))
+      (should-not (gptel-ui-attention--collect t))
+      (should-not gptel-ui-attention--failures)
+      (should (string-match-p
+               "Could not check pending decisions with gptel-runner-attention-items"
+               (error-message-string (should-error (gptel-ui-next-decision) :type 'user-error))))
+      (setq waiting (list questions))
+      (gptel-ui-attention-test--choose "question")
+      (should (eq (current-buffer) questions)))
+    (setq waiting nil)
+    (should (equal "No pending decisions"
+                   (error-message-string (should-error (gptel-ui-next-decision)
+                                                       :type 'user-error))))))
 
 (ert-deftest gptel-ui-attention-autoloads-only-on-explicit-selection ()
   (gptel-ui-attention-test--with-buffers
